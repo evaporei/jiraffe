@@ -1,0 +1,134 @@
+import Foundation
+@testable import JiraffeCore
+import Testing
+
+private struct InMemoryKeychainStore: KeychainTokenStore {
+    let token: String?
+    func readToken() -> String? { token }
+    func saveToken(_ token: String) throws {}
+    func deleteToken() throws {}
+}
+
+@Suite("BacklogViewModel & Credentials")
+struct BacklogViewModelTests {
+    @Test("Parses .env files with quotes, comments, and export prefix")
+    func parsesDotEnv() {
+        let sample = """
+        # Comment line
+        ATTLASIAN_API_KEY="secret-token-123"
+        export EXTRA_TOKEN='extra-456'
+        JIRA_EMAIL=alice@example.com
+        """
+        let parsed = CredentialProvider.parseDotEnv(sample)
+        #expect(parsed["ATTLASIAN_API_KEY"] == "secret-token-123")
+        #expect(parsed["EXTRA_TOKEN"] == "extra-456")
+        #expect(parsed["JIRA_EMAIL"] == "alice@example.com")
+    }
+
+    @Test("Resolves credentials in priority order: environment > keychain > local .env")
+    func resolvesCredentialPriority() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let dotEnv = tmpDir.appendingPathComponent(".env")
+        try "ATTLASIAN_API_KEY=from-dotenv\nJIRA_BOARD_ID=42\n".write(to: dotEnv, atomically: true, encoding: .utf8)
+
+        let suite = "jiraffe.test.\(UUID().uuidString)"
+        let providerWithKeychain = CredentialProvider(
+            defaultDotEnvURL: dotEnv,
+            keychain: InMemoryKeychainStore(token: "from-keychain"),
+            defaultsSuiteName: suite
+        )
+
+        // 1. Environment wins
+        let envResolved = try providerWithKeychain.resolve(environment: ["ATTLASIAN_API_KEY": "from-env"])
+        #expect(envResolved.apiToken == "from-env")
+        #expect(envResolved.source == .environment)
+
+        // 2. Keychain beats .env
+        let kcResolved = try providerWithKeychain.resolve(environment: [:])
+        #expect(kcResolved.apiToken == "from-keychain")
+        #expect(kcResolved.source == .keychain)
+
+        // 3. Fallback to local .env
+        let providerNoKeychain = CredentialProvider(
+            defaultDotEnvURL: dotEnv,
+            keychain: InMemoryKeychainStore(token: nil),
+            defaultsSuiteName: suite
+        )
+        let dotEnvResolved = try providerNoKeychain.resolve(environment: [:])
+        #expect(dotEnvResolved.apiToken == "from-dotenv")
+        #expect(dotEnvResolved.source == .localDotEnv)
+    }
+
+    @Test("Aggregates story points by status category")
+    func aggregatesPointsSummary() {
+        let sprint = Sprint(id: 1, name: "Sprint 26.5.4", state: .active, originBoardId: 42)
+        let tickets = [
+            Ticket(id: "1", key: "DEMO-1", summary: "A", issueTypeName: "Story", status: TicketStatus(name: "To Do", category: .todo), storyPoints: 2),
+            Ticket(id: "2", key: "DEMO-2", summary: "B", issueTypeName: "Story", status: TicketStatus(name: "Code Review", category: .inProgress), storyPoints: 3.5),
+            Ticket(id: "3", key: "DEMO-3", summary: "C", issueTypeName: "Bug", status: TicketStatus(name: "Done", category: .done), storyPoints: 5),
+            Ticket(id: "4", key: "DEMO-4", summary: "D", issueTypeName: "Task", status: TicketStatus(name: "Done", category: .done), storyPoints: nil)
+        ]
+
+        let section = BacklogSection(kind: .sprint(sprint), tickets: tickets, boardId: 42)
+        #expect(section.pointsSummary == PointsSummary(todo: 2, inProgress: 3.5, done: 5))
+        #expect(section.pointsSummary.total == 10.5)
+    }
+
+    @Test("Default expansion expands populated/active sprints and collapses empty sprints & backlog")
+    @MainActor
+    func defaultExpansionRules() {
+        let activeEmpty = BacklogSection(
+            kind: .sprint(Sprint(id: 1, name: "Active", state: .active)),
+            tickets: [],
+            boardId: 42
+        )
+        let futurePopulated = BacklogSection(
+            kind: .sprint(Sprint(id: 2, name: "Future Populated", state: .future)),
+            tickets: [
+                Ticket(id: "1", key: "DEMO-1", summary: "T", issueTypeName: "Story", status: TicketStatus(name: "To Do", category: .todo))
+            ],
+            boardId: 42
+        )
+        let futureEmpty = BacklogSection(
+            kind: .sprint(Sprint(id: 3, name: "Future Empty", state: .future)),
+            tickets: [],
+            boardId: 42
+        )
+        let backlog = BacklogSection(
+            kind: .backlog,
+            tickets: [
+                Ticket(id: "2", key: "DEMO-2", summary: "B", issueTypeName: "Story", status: TicketStatus(name: "Backlog", category: .todo))
+            ],
+            boardId: 42
+        )
+
+        let defaults = BacklogViewModel.defaultExpandedSectionIDs(for: [activeEmpty, futurePopulated, futureEmpty, backlog])
+        #expect(defaults.contains(activeEmpty.id))
+        #expect(defaults.contains(futurePopulated.id))
+        #expect(!defaults.contains(futureEmpty.id))
+        #expect(!defaults.contains(backlog.id))
+    }
+
+    @Test("Search matches ticket key, summary, status, and assignee")
+    @MainActor
+    func searchMatching() {
+        let ticket = Ticket(
+            id: "1",
+            key: "DEMO-10567",
+            summary: "Support Localized Reviews",
+            issueTypeName: "Story",
+            status: TicketStatus(name: "Code Review", category: .inProgress),
+            storyPoints: 5,
+            assignee: Assignee(displayName: "Bob Chen")
+        )
+
+        #expect(BacklogViewModel.ticketMatches(ticket, query: "10567"))
+        #expect(BacklogViewModel.ticketMatches(ticket, query: "localized"))
+        #expect(BacklogViewModel.ticketMatches(ticket, query: "code review"))
+        #expect(BacklogViewModel.ticketMatches(ticket, query: "bob"))
+        #expect(!BacklogViewModel.ticketMatches(ticket, query: "unassigned"))
+    }
+}

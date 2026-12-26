@@ -1,0 +1,166 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class BacklogViewModel {
+    public private(set) var snapshot: BoardSnapshot?
+    public private(set) var activeConfig: JiraConfig?
+    public private(set) var isLoading = false
+    public private(set) var errorMessage: String?
+
+    public var searchText: String = ""
+    public var hideEmptySprints: Bool = false
+    public var expandedSectionIDs: Set<String> = []
+
+    private var hasInitializedExpansion = false
+    private let credentialProvider: CredentialProvider
+    private let clientFactory: @Sendable (JiraConfig) -> JiraClient
+
+    public init(
+        credentialProvider: CredentialProvider = CredentialProvider(),
+        clientFactory: @escaping @Sendable (JiraConfig) -> JiraClient = { JiraClient(config: $0) }
+    ) {
+        self.credentialProvider = credentialProvider
+        self.clientFactory = clientFactory
+    }
+
+    public var boardTitle: String {
+        snapshot?.board.name ?? "Scrum Board"
+    }
+
+    public var boardSubtitle: String {
+        let project = snapshot?.board.projectKey ?? "DEMO"
+        if let snapshot {
+            return "\(project) · \(snapshot.totalIssueCount) issues"
+        }
+        return "\(project) · Backlog"
+    }
+
+    public var lastUpdated: Date? {
+        snapshot?.fetchedAt
+    }
+
+    public var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var filteredSections: [BacklogSection] {
+        guard let snapshot else { return [] }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return snapshot.sections.compactMap { section in
+            if query.isEmpty {
+                if hideEmptySprints && !section.isBacklog && section.tickets.isEmpty {
+                    return nil
+                }
+                return section
+            }
+
+            let matchingTickets = section.tickets.filter { ticket in
+                Self.ticketMatches(ticket, query: query)
+            }
+            if matchingTickets.isEmpty {
+                return nil
+            }
+            return BacklogSection(
+                kind: section.kind,
+                tickets: matchingTickets,
+                boardId: snapshot.board.id
+            )
+        }
+    }
+
+    public var totalVisibleTickets: Int {
+        filteredSections.reduce(0) { $0 + $1.tickets.count }
+    }
+
+    public func isSectionExpanded(_ section: BacklogSection) -> Bool {
+        if isSearching {
+            return true
+        }
+        return expandedSectionIDs.contains(section.id)
+    }
+
+    public func toggleSection(_ sectionID: String) {
+        if expandedSectionIDs.contains(sectionID) {
+            expandedSectionIDs.remove(sectionID)
+        } else {
+            expandedSectionIDs.insert(sectionID)
+        }
+    }
+
+    public func expandAll() {
+        guard let snapshot else { return }
+        expandedSectionIDs = Set(snapshot.sections.map(\.id))
+    }
+
+    public func collapseAll() {
+        expandedSectionIDs.removeAll()
+    }
+
+    public func loadIfNeeded() async {
+        guard snapshot == nil && !isLoading else { return }
+        await refresh()
+    }
+
+    public func refresh() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            let config = try credentialProvider.resolve()
+            self.activeConfig = config
+            let client = clientFactory(config)
+            let fetched = try await client.fetchBoardSnapshot()
+            self.snapshot = fetched
+
+            if !hasInitializedExpansion {
+                expandedSectionIDs = Self.defaultExpandedSectionIDs(for: fetched.sections)
+                hasInitializedExpansion = true
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    public func browseURL(for ticket: Ticket) -> URL? {
+        let baseURL = activeConfig?.baseURL ?? JiraConfig.defaultBaseURL
+        return baseURL.appendingPathComponent("browse").appendingPathComponent(ticket.key)
+    }
+
+    public func reloadCredentialsAfterSettingsChange() async {
+        hasInitializedExpansion = false
+        await refresh()
+    }
+
+    // MARK: - Helpers
+
+    public static func defaultExpandedSectionIDs(for sections: [BacklogSection]) -> Set<String> {
+        var ids: Set<String> = []
+        for section in sections {
+            // Expand active sprint and populated future sprints; keep empty future sprints & Backlog collapsed initially.
+            if !section.isBacklog && (!section.tickets.isEmpty || section.isActiveSprint) {
+                ids.insert(section.id)
+            }
+        }
+        return ids
+    }
+
+    public static func ticketMatches(_ ticket: Ticket, query: String) -> Bool {
+        if ticket.key.localizedCaseInsensitiveContains(query) { return true }
+        if ticket.summary.localizedCaseInsensitiveContains(query) { return true }
+        if ticket.status.name.localizedCaseInsensitiveContains(query) { return true }
+        if ticket.issueTypeName.localizedCaseInsensitiveContains(query) { return true }
+        if let assigneeName = ticket.assignee?.displayName,
+           assigneeName.localizedCaseInsensitiveContains(query)
+        {
+            return true
+        }
+        if ticket.assignee == nil && "unassigned".localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        return false
+    }
+}

@@ -1,0 +1,143 @@
+import JiraffeCore
+import SwiftUI
+
+struct SettingsView: View {
+    let activeConfig: JiraConfig?
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    private let provider = CredentialProvider()
+    @State private var baseURLString: String = ""
+    @State private var email: String = ""
+    @State private var boardIdText: String = ""
+    @State private var apiTokenInput: String = ""
+    @State private var clearKeychainToken: Bool = false
+    @State private var hasStoredKeychainToken: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Jira Connection Settings")
+                .font(.title3.weight(.semibold))
+
+            Form {
+                Section("Active Source") {
+                    LabeledContent("Credential Source") {
+                        Text(activeConfig?.source.rawValue ?? CredentialSource.missing.rawValue)
+                            .foregroundStyle(.secondary)
+                    }
+                    LabeledContent("Local .env") {
+                        Text(provider.activeDotEnvPathDisplay)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                Section("Board & Account") {
+                    TextField("Jira Base URL", text: $baseURLString)
+                    TextField("Jira Email", text: $email)
+                    TextField("Board ID", text: $boardIdText)
+                }
+
+                Section("API Key Override (Optional)") {
+                    SecureField(
+                        hasStoredKeychainToken
+                            ? "Stored in Keychain (enter new key to replace)"
+                            : "Leave blank to use local .env",
+                        text: $apiTokenInput
+                    )
+                    if hasStoredKeychainToken {
+                        Toggle("Remove Keychain override and fall back to local .env", isOn: $clearKeychainToken)
+                            .font(.callout)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button("Reset Defaults") {
+                    resetToDefaults()
+                }
+                Spacer()
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Save & Reload") {
+                    save()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .onAppear {
+            loadCurrentValues()
+        }
+    }
+
+    private func loadCurrentValues() {
+        let settings = provider.loadSettings()
+        baseURLString = settings.baseURLString
+        email = settings.email
+        boardIdText = String(settings.boardId)
+        hasStoredKeychainToken = provider.hasKeychainToken()
+        clearKeychainToken = false
+        apiTokenInput = ""
+    }
+
+    private func save() {
+        errorMessage = nil
+        let trimmedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsedURL = URL(string: trimmedURL), parsedURL.scheme != nil, parsedURL.host != nil else {
+            errorMessage = "Please enter a valid Jira Base URL (e.g. https://your-domain.atlassian.net)."
+            return
+        }
+        guard let boardId = Int(boardIdText.trimmingCharacters(in: .whitespacesAndNewlines)), boardId > 0 else {
+            errorMessage = "Board ID must be a positive integer."
+            return
+        }
+
+        let tokenOverride: String?
+        if clearKeychainToken {
+            tokenOverride = ""
+        } else if !apiTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            tokenOverride = apiTokenInput
+        } else {
+            tokenOverride = nil
+        }
+
+        do {
+            try provider.saveSettings(
+                StoredSettings(baseURLString: trimmedURL, email: email, boardId: boardId),
+                apiTokenOverride: tokenOverride
+            )
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resetToDefaults() {
+        do {
+            try provider.clearOverrides()
+            loadCurrentValues()
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

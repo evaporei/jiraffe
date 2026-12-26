@@ -1,0 +1,107 @@
+import AppKit
+import Foundation
+import JiraffeCore
+import SwiftUI
+
+@main
+enum JiraffeEntryPoint {
+    static func main() {
+        if CommandLine.arguments.contains("--verify-live") {
+            runLiveVerificationAndExit()
+        } else {
+            JiraffeApp.main()
+        }
+    }
+
+    private static func runLiveVerificationAndExit() -> Never {
+        let semaphore = DispatchSemaphore(value: 0)
+        final class ExitBox: @unchecked Sendable {
+            var code: Int32 = 0
+        }
+        let exitBox = ExitBox()
+
+        Task {
+            do {
+                let provider = CredentialProvider()
+                let config = try provider.resolve()
+                let client = JiraClient(config: config)
+                let snapshot = try await client.fetchBoardSnapshot()
+
+                print("Board: \(snapshot.board.name) (id=\(snapshot.board.id), project=\(snapshot.board.projectKey ?? "n/a"))")
+                print("Credential source: \(config.source.rawValue)")
+                print("Estimation field: \(snapshot.estimationFieldId)")
+                print("Sections: \(snapshot.sections.count), Total issues: \(snapshot.totalIssueCount)")
+                for section in snapshot.sections {
+                    let pts = section.pointsSummary
+                    let tag = section.isActiveSprint ? " [ACTIVE]" : (section.isExternalSprint ? " [SHARED]" : "")
+                    print(
+                        "  - \(section.title)\(tag): \(section.tickets.count) issues "
+                            + "(todo=\(StoryPointsFormatter.format(pts.todo)), "
+                            + "inProgress=\(StoryPointsFormatter.format(pts.inProgress)), "
+                            + "done=\(StoryPointsFormatter.format(pts.done)))"
+                    )
+                }
+            } catch {
+                fputs("Live verification failed: \(error.localizedDescription)\n", stderr)
+                exitBox.code = 1
+            }
+            semaphore.signal()
+        }
+
+        semaphore.wait()
+        exit(exitBox.code)
+    }
+}
+
+final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+struct JiraffeApp: App {
+    @NSApplicationDelegateAdaptor(JiraffeAppDelegate.self) private var appDelegate
+    @State private var viewModel = BacklogViewModel()
+    @State private var showSettingsSheet = false
+
+    var body: some Scene {
+        WindowGroup {
+            BacklogView(viewModel: viewModel, showSettingsSheet: $showSettingsSheet)
+                .frame(minWidth: 780, minHeight: 500)
+        }
+        .defaultSize(width: 1140, height: 780)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appSettings) {
+                Button("Settings…") {
+                    showSettingsSheet = true
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandMenu("Board") {
+                Button("Refresh") {
+                    Task { await viewModel.refresh() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(viewModel.isLoading)
+
+                Divider()
+
+                Button("Expand All Sections") {
+                    viewModel.expandAll()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+
+                Button("Collapse All Sections") {
+                    viewModel.collapseAll()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+            }
+        }
+    }
+}

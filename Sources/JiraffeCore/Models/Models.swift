@@ -1,0 +1,272 @@
+import Foundation
+
+public struct BoardSummary: Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let name: String
+    public let projectKey: String?
+    public let projectName: String?
+
+    public init(id: Int, name: String, projectKey: String? = nil, projectName: String? = nil) {
+        self.id = id
+        self.name = name
+        self.projectKey = projectKey
+        self.projectName = projectName
+    }
+}
+
+public enum SprintState: String, Sendable, Equatable, Codable {
+    case active
+    case future
+    case closed
+    case unknown
+
+    public init(raw: String) {
+        self = SprintState(rawValue: raw.lowercased()) ?? .unknown
+    }
+}
+
+public struct Sprint: Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let name: String
+    public let state: SprintState
+    public let startDate: Date?
+    public let endDate: Date?
+    public let originBoardId: Int?
+    public let goal: String?
+
+    public init(
+        id: Int,
+        name: String,
+        state: SprintState,
+        startDate: Date? = nil,
+        endDate: Date? = nil,
+        originBoardId: Int? = nil,
+        goal: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.startDate = startDate
+        self.endDate = endDate
+        self.originBoardId = originBoardId
+        self.goal = goal
+    }
+}
+
+public enum StatusCategory: String, Sendable, Equatable {
+    case todo
+    case inProgress
+    case done
+
+    public init(jiraKey: String?) {
+        switch jiraKey?.lowercased() {
+        case "done":
+            self = .done
+        case "indeterminate":
+            self = .inProgress
+        default:
+            self = .todo
+        }
+    }
+}
+
+public struct TicketStatus: Sendable, Equatable {
+    public let name: String
+    public let category: StatusCategory
+
+    public init(name: String, category: StatusCategory) {
+        self.name = name
+        self.category = category
+    }
+
+    public var isBlocked: Bool {
+        name.localizedCaseInsensitiveContains("blocked")
+    }
+}
+
+public struct Assignee: Sendable, Equatable {
+    public let accountId: String?
+    public let displayName: String
+    public let avatarURL: URL?
+
+    public init(accountId: String? = nil, displayName: String, avatarURL: URL? = nil) {
+        self.accountId = accountId
+        self.displayName = displayName
+        self.avatarURL = avatarURL
+    }
+
+    public var initials: String {
+        let parts = displayName
+            .split(whereSeparator: { $0.isWhitespace })
+            .filter { !$0.isEmpty }
+        guard let first = parts.first else { return "?" }
+        if parts.count == 1 {
+            return String(first.prefix(2)).uppercased()
+        }
+        let firstChar = first.prefix(1)
+        let lastChar = parts.last?.prefix(1) ?? ""
+        return "\(firstChar)\(lastChar)".uppercased()
+    }
+}
+
+public struct Ticket: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let key: String
+    public let summary: String
+    public let issueTypeName: String
+    public let isSubtask: Bool
+    public let status: TicketStatus
+    public let storyPoints: Double?
+    public let assignee: Assignee?
+    public let parentKey: String?
+
+    public init(
+        id: String,
+        key: String,
+        summary: String,
+        issueTypeName: String,
+        isSubtask: Bool = false,
+        status: TicketStatus,
+        storyPoints: Double? = nil,
+        assignee: Assignee? = nil,
+        parentKey: String? = nil
+    ) {
+        self.id = id
+        self.key = key
+        self.summary = summary
+        self.issueTypeName = issueTypeName
+        self.isSubtask = isSubtask
+        self.status = status
+        self.storyPoints = storyPoints
+        self.assignee = assignee
+        self.parentKey = parentKey
+    }
+
+    public var formattedStoryPoints: String? {
+        guard let storyPoints else { return nil }
+        return StoryPointsFormatter.format(storyPoints)
+    }
+}
+
+public enum StoryPointsFormatter {
+    public static func format(_ points: Double) -> String {
+        if points.rounded() == points {
+            return String(Int(points))
+        }
+        let formatted = String(format: "%.2f", points)
+        return formatted
+            .replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
+    }
+}
+
+public struct PointsSummary: Sendable, Equatable {
+    public let todo: Double
+    public let inProgress: Double
+    public let done: Double
+
+    public var total: Double {
+        todo + inProgress + done
+    }
+
+    public init(todo: Double = 0, inProgress: Double = 0, done: Double = 0) {
+        self.todo = todo
+        self.inProgress = inProgress
+        self.done = done
+    }
+}
+
+public enum BacklogSectionKind: Sendable, Equatable {
+    case sprint(Sprint)
+    case backlog
+}
+
+public struct BacklogSection: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let kind: BacklogSectionKind
+    public let tickets: [Ticket]
+    public let isExternalSprint: Bool
+
+    public init(kind: BacklogSectionKind, tickets: [Ticket], boardId: Int) {
+        self.kind = kind
+        self.tickets = tickets
+        switch kind {
+        case .sprint(let sprint):
+            self.id = "sprint-\(sprint.id)"
+            if let origin = sprint.originBoardId {
+                self.isExternalSprint = origin != boardId
+            } else {
+                self.isExternalSprint = false
+            }
+        case .backlog:
+            self.id = "backlog"
+            self.isExternalSprint = false
+        }
+    }
+
+    public var title: String {
+        switch kind {
+        case .sprint(let sprint):
+            return sprint.name
+        case .backlog:
+            return "Backlog"
+        }
+    }
+
+    public var sprint: Sprint? {
+        if case .sprint(let sprint) = kind {
+            return sprint
+        }
+        return nil
+    }
+
+    public var isActiveSprint: Bool {
+        sprint?.state == .active
+    }
+
+    public var isBacklog: Bool {
+        if case .backlog = kind { return true }
+        return false
+    }
+
+    public var pointsSummary: PointsSummary {
+        var todo = 0.0
+        var inProgress = 0.0
+        var done = 0.0
+        for ticket in tickets {
+            guard let pts = ticket.storyPoints else { continue }
+            switch ticket.status.category {
+            case .todo:
+                todo += pts
+            case .inProgress:
+                inProgress += pts
+            case .done:
+                done += pts
+            }
+        }
+        return PointsSummary(todo: todo, inProgress: inProgress, done: done)
+    }
+}
+
+public struct BoardSnapshot: Sendable, Equatable {
+    public let board: BoardSummary
+    public let estimationFieldId: String
+    public let sections: [BacklogSection]
+    public let fetchedAt: Date
+
+    public init(
+        board: BoardSummary,
+        estimationFieldId: String,
+        sections: [BacklogSection],
+        fetchedAt: Date = Date()
+    ) {
+        self.board = board
+        self.estimationFieldId = estimationFieldId
+        self.sections = sections
+        self.fetchedAt = fetchedAt
+    }
+
+    public var totalIssueCount: Int {
+        sections.reduce(0) { $0 + $1.tickets.count }
+    }
+}
