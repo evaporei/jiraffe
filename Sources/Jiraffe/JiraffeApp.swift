@@ -56,11 +56,33 @@ enum JiraffeEntryPoint {
 final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        applyFallbackDockIconIfNeeded()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    @MainActor
+    private func applyFallbackDockIconIfNeeded() {
+        // When launched as a bundled .app, macOS reads CFBundleIconFile from Info.plist.
+        // When launched via `swift run`, load the icon from Resources/ so the Dock still shows it.
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return }
+
+        let candidates = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("Resources/AppIcon.icns"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("Resources/AppIcon.png"),
+        ]
+
+        for url in candidates {
+            if let image = NSImage(contentsOf: url) {
+                NSApp.applicationIconImage = image
+                return
+            }
+        }
     }
 }
 
