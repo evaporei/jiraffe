@@ -3,6 +3,7 @@ import Observation
 
 public enum SidebarTabKind: Sendable, Hashable {
     case board(boardId: Int)
+    case ticket(key: String)
 }
 
 public struct SidebarTab: Sendable, Identifiable, Hashable {
@@ -34,7 +35,7 @@ public struct SidebarTab: Sendable, Identifiable, Hashable {
         title: String = "Scrum Board",
         subtitle: String? = "DEMO"
     ) -> SidebarTab {
-        SidebarTab(
+        return SidebarTab(
             id: "board-\(boardId)",
             kind: .board(boardId: boardId),
             title: title,
@@ -42,6 +43,41 @@ public struct SidebarTab: Sendable, Identifiable, Hashable {
             systemImage: "rectangle.3.group",
             isPinned: true
         )
+    }
+
+    public static func ticketTab(
+        key: String,
+        summary: String? = nil,
+        issueTypeName: String = "Task"
+    ) -> SidebarTab {
+        SidebarTab(
+            id: "ticket-\(key)",
+            kind: .ticket(key: key),
+            title: key,
+            subtitle: summary,
+            systemImage: Self.symbolName(forIssueType: issueTypeName),
+            isPinned: false
+        )
+    }
+
+    public static func ticketTab(from ticket: Ticket) -> SidebarTab {
+        ticketTab(key: ticket.key, summary: ticket.summary, issueTypeName: ticket.issueTypeName)
+    }
+
+    public static func symbolName(forIssueType issueTypeName: String) -> String {
+        let lower = issueTypeName.lowercased()
+        if lower.contains("bug") || lower.contains("defect") {
+            return "ladybug.fill"
+        } else if lower.contains("story") {
+            return "bookmark.fill"
+        } else if lower.contains("spike") || lower.contains("research") {
+            return "bolt.fill"
+        } else if lower.contains("epic") {
+            return "sparkles"
+        } else if lower.contains("task") {
+            return "checkmark.square.fill"
+        }
+        return "doc.text.fill"
     }
 }
 
@@ -67,6 +103,47 @@ public final class TabWorkspaceStore {
     public func select(_ tabID: SidebarTab.ID) {
         guard tabs.contains(where: { $0.id == tabID }) else { return }
         selectedTabID = tabID
+    }
+
+    public var boardTabs: [SidebarTab] {
+        tabs.filter {
+            if case .board = $0.kind { return true }
+            return false
+        }
+    }
+
+    public var ticketTabs: [SidebarTab] {
+        tabs.filter {
+            if case .ticket = $0.kind { return true }
+            return false
+        }
+    }
+
+    public var canCloseSelectedTab: Bool {
+        selectedTab?.isPinned == false
+    }
+
+    public func openTicket(_ ticket: Ticket) {
+        openOrSelect(SidebarTab.ticketTab(from: ticket))
+    }
+
+    public func openTicket(key: String, summary: String? = nil, issueTypeName: String = "Task") {
+        openOrSelect(SidebarTab.ticketTab(key: key, summary: summary, issueTypeName: issueTypeName))
+    }
+
+    public func updateTicketTab(from detail: TicketDetail) {
+        let tabID = "ticket-\(detail.key)"
+        guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        tabs[index] = SidebarTab.ticketTab(
+            key: detail.key,
+            summary: detail.summary,
+            issueTypeName: detail.issueTypeName
+        )
+    }
+
+    public func closeSelectedTab() {
+        guard let selectedTabID else { return }
+        closeTab(selectedTabID)
     }
 
     public func openOrSelect(_ tab: SidebarTab) {

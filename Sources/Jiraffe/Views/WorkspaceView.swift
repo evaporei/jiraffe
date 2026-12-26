@@ -1,9 +1,11 @@
+import AppKit
 import JiraffeCore
 import SwiftUI
 
 struct WorkspaceView: View {
     @Bindable var tabStore: TabWorkspaceStore
     @Bindable var viewModel: BacklogViewModel
+    @Bindable var ticketDetailStore: TicketDetailStore
     @Binding var showSettingsSheet: Bool
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
@@ -11,7 +13,7 @@ struct WorkspaceView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
-                .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 300)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 320)
         } detail: {
             detailContent
         }
@@ -32,16 +34,41 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         List(selection: $tabStore.selectedTabID) {
-            Section("Tabs") {
-                ForEach(tabStore.tabs) { tab in
+            Section("Boards") {
+                ForEach(tabStore.boardTabs) { tab in
                     SidebarTabRowView(
                         tab: tab,
-                        badgeCount: badgeCount(for: tab),
-                        onClose: tab.isPinned ? nil : {
-                            tabStore.closeTab(tab.id)
-                        }
+                        isSelected: tabStore.selectedTabID == tab.id,
+                        badgeCount: viewModel.snapshot?.totalIssueCount,
+                        onClose: nil
                     )
                     .tag(tab.id)
+                }
+            }
+
+            if !tabStore.ticketTabs.isEmpty {
+                Section("Tickets") {
+                    ForEach(tabStore.ticketTabs) { tab in
+                        SidebarTabRowView(
+                            tab: tab,
+                            isSelected: tabStore.selectedTabID == tab.id,
+                            badgeCount: nil,
+                            onClose: {
+                                closeTicketTab(tab)
+                            }
+                        )
+                        .tag(tab.id)
+                        .contextMenu {
+                            Button("Close Tab") {
+                                closeTicketTab(tab)
+                            }
+                            if case .ticket(let key) = tab.kind, let url = browseURL(forKey: key) {
+                                Button("Open in Browser") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -52,7 +79,31 @@ struct WorkspaceView: View {
     private var detailContent: some View {
         switch tabStore.selectedTab?.kind {
         case .board:
-            BacklogView(viewModel: viewModel, showSettingsSheet: $showSettingsSheet)
+            BacklogView(
+                viewModel: viewModel,
+                showSettingsSheet: $showSettingsSheet,
+                onOpenTicket: { ticket in
+                    openTicket(ticket)
+                }
+            )
+        case .ticket(let key):
+            TicketDetailView(
+                ticketKey: key,
+                detailStore: ticketDetailStore,
+                estimationFieldId: viewModel.snapshot?.estimationFieldId,
+                browseURL: browseURL(forKey: key),
+                onOpenRelatedTicket: { relatedKey, relatedSummary, issueType in
+                    tabStore.openTicket(key: relatedKey, summary: relatedSummary, issueTypeName: issueType)
+                },
+                onDetailLoaded: { detail in
+                    tabStore.updateTicketTab(from: detail)
+                },
+                onCloseTab: {
+                    tabStore.closeTab("ticket-\(key)")
+                    ticketDetailStore.evict(key: key)
+                }
+            )
+            .id(key)
         case nil:
             ContentUnavailableView(
                 "No Tab Selected",
@@ -62,16 +113,27 @@ struct WorkspaceView: View {
         }
     }
 
-    private func badgeCount(for tab: SidebarTab) -> Int? {
-        switch tab.kind {
-        case .board:
-            return viewModel.snapshot?.totalIssueCount
+    private func openTicket(_ ticket: Ticket) {
+        ticketDetailStore.seedPreview(ticket)
+        tabStore.openTicket(ticket)
+    }
+
+    private func closeTicketTab(_ tab: SidebarTab) {
+        tabStore.closeTab(tab.id)
+        if case .ticket(let key) = tab.kind {
+            ticketDetailStore.evict(key: key)
         }
+    }
+
+    private func browseURL(forKey key: String) -> URL? {
+        let baseURL = viewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL
+        return baseURL.appendingPathComponent("browse").appendingPathComponent(key)
     }
 }
 
 private struct SidebarTabRowView: View {
     let tab: SidebarTab
+    let isSelected: Bool
     let badgeCount: Int?
     let onClose: (() -> Void)?
 
@@ -79,14 +141,12 @@ private struct SidebarTabRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: tab.systemImage)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            tabIcon
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(tab.title)
-                    .font(.body)
+                    .font(isTicketTab ? .system(.callout, design: .monospaced).weight(.medium) : .body)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -95,16 +155,19 @@ private struct SidebarTabRowView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
 
             Spacer(minLength: 4)
 
-            if let onClose, isHovered {
+            if let onClose, isHovered || isSelected {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Close tab")
@@ -118,6 +181,33 @@ private struct SidebarTabRowView: View {
         .padding(.vertical, 2)
         .onHover { hovering in
             isHovered = hovering
+        }
+    }
+
+    private var isTicketTab: Bool {
+        if case .ticket = tab.kind { return true }
+        return false
+    }
+
+    private var tabIcon: some View {
+        Image(systemName: tab.systemImage)
+            .font(.callout)
+            .foregroundStyle(iconColor)
+    }
+
+    private var iconColor: Color {
+        switch tab.kind {
+        case .board:
+            return .secondary
+        case .ticket:
+            switch tab.systemImage {
+            case "ladybug.fill": return .red
+            case "bookmark.fill": return .green
+            case "bolt.fill": return .purple
+            case "sparkles": return .indigo
+            case "checkmark.square.fill": return .blue
+            default: return .secondary
+            }
         }
     }
 }

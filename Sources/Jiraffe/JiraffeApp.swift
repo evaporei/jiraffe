@@ -90,6 +90,7 @@ struct JiraffeApp: App {
     @NSApplicationDelegateAdaptor(JiraffeAppDelegate.self) private var appDelegate
     @State private var tabStore = TabWorkspaceStore()
     @State private var viewModel = BacklogViewModel()
+    @State private var ticketDetailStore = TicketDetailStore()
     @State private var showSettingsSheet = false
 
     var body: some Scene {
@@ -97,6 +98,7 @@ struct JiraffeApp: App {
             WorkspaceView(
                 tabStore: tabStore,
                 viewModel: viewModel,
+                ticketDetailStore: ticketDetailStore,
                 showSettingsSheet: $showSettingsSheet
             )
             .frame(minWidth: 920, minHeight: 520)
@@ -111,12 +113,24 @@ struct JiraffeApp: App {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
+            CommandGroup(replacing: .saveItem) {
+                Button("Close Tab") {
+                    if let selected = tabStore.selectedTab, !selected.isPinned {
+                        tabStore.closeTab(selected.id)
+                        if case .ticket(let key) = selected.kind {
+                            ticketDetailStore.evict(key: key)
+                        }
+                    } else {
+                        NSApp.keyWindow?.performClose(nil)
+                    }
+                }
+                .keyboardShortcut("w", modifiers: .command)
+            }
             CommandMenu("Board") {
                 Button("Refresh") {
-                    Task { await viewModel.refresh() }
+                    Task { await refreshActiveTab() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(viewModel.isLoading)
 
                 Divider()
 
@@ -130,6 +144,22 @@ struct JiraffeApp: App {
                 }
                 .keyboardShortcut("c", modifiers: [.command, .option])
             }
+        }
+    }
+
+    @MainActor
+    private func refreshActiveTab() async {
+        switch tabStore.selectedTab?.kind {
+        case .ticket(let key):
+            await ticketDetailStore.refresh(
+                key: key,
+                estimationFieldId: viewModel.snapshot?.estimationFieldId
+            )
+            if let detail = ticketDetailStore.entry(for: key).detail {
+                tabStore.updateTicketTab(from: detail)
+            }
+        case .board, nil:
+            await viewModel.refresh()
         }
     }
 }

@@ -6,6 +6,7 @@ struct SprintSectionView: View {
     let isExpanded: Bool
     let onToggle: () -> Void
     let browseURLProvider: (Ticket) -> URL?
+    let onOpenTicket: (Ticket) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,7 +31,8 @@ struct SprintSectionView: View {
                         ForEach(Array(section.tickets.enumerated()), id: \.element.id) { index, ticket in
                             TicketRowView(
                                 ticket: ticket,
-                                browseURL: browseURLProvider(ticket)
+                                browseURL: browseURLProvider(ticket),
+                                onOpenTicket: onOpenTicket
                             )
                             if index < section.tickets.count - 1 {
                                 Divider()

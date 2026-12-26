@@ -11,6 +11,7 @@ enum TicketColumnLayout {
 struct TicketRowView: View {
     let ticket: Ticket
     let browseURL: URL?
+    let onOpenTicket: (Ticket) -> Void
 
     @State private var isHovered = false
 
@@ -18,7 +19,7 @@ struct TicketRowView: View {
         HStack(spacing: 12) {
             // Issue Type + Key + Summary
             HStack(spacing: 8) {
-                issueTypeIcon
+                IssueTypeIconView(issueTypeName: ticket.issueTypeName, size: 12)
                     .frame(width: 16, height: 16)
                     .help(ticket.issueTypeName)
 
@@ -56,13 +57,19 @@ struct TicketRowView: View {
             isHovered = hovering
         }
         .onTapGesture(count: 2) {
-            openInJira()
+            onOpenTicket(ticket)
         }
         .contextMenu {
-            Button("Open in Jira") {
+            Button("Open in Tab") {
+                onOpenTicket(ticket)
+            }
+
+            Button("Open in Browser") {
                 openInJira()
             }
             .disabled(browseURL == nil)
+
+            Divider()
 
             Button("Copy Ticket Key") {
                 copyToPasteboard(ticket.key)
@@ -95,29 +102,6 @@ struct TicketRowView: View {
         }
     }
 
-    private var issueTypeIcon: some View {
-        let lower = ticket.issueTypeName.lowercased()
-        let (symbol, color): (String, Color) = {
-            if lower.contains("bug") || lower.contains("defect") {
-                return ("ladybug.fill", .red)
-            } else if lower.contains("story") {
-                return ("bookmark.fill", .green)
-            } else if lower.contains("spike") || lower.contains("research") {
-                return ("bolt.fill", .purple)
-            } else if lower.contains("epic") {
-                return ("sparkles", .indigo)
-            } else if lower.contains("task") {
-                return ("checkmark.square.fill", .blue)
-            } else {
-                return ("doc.text.fill", .secondary)
-            }
-        }()
-
-        return Image(systemName: symbol)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(color)
-    }
-
     private func openInJira() {
         guard let browseURL else { return }
         NSWorkspace.shared.open(browseURL)
@@ -130,7 +114,34 @@ struct TicketRowView: View {
     }
 }
 
-private struct StatusBadgeView: View {
+struct IssueTypeIconView: View {
+    let issueTypeName: String
+    var size: CGFloat = 12
+
+    var body: some View {
+        Image(systemName: SidebarTab.symbolName(forIssueType: issueTypeName))
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(Self.color(for: issueTypeName))
+    }
+
+    static func color(for issueTypeName: String) -> Color {
+        let lower = issueTypeName.lowercased()
+        if lower.contains("bug") || lower.contains("defect") {
+            return .red
+        } else if lower.contains("story") {
+            return .green
+        } else if lower.contains("spike") || lower.contains("research") {
+            return .purple
+        } else if lower.contains("epic") {
+            return .indigo
+        } else if lower.contains("task") {
+            return .blue
+        }
+        return .secondary
+    }
+}
+
+struct StatusBadgeView: View {
     let status: TicketStatus
 
     var body: some View {
@@ -174,7 +185,7 @@ private struct StatusBadgeView: View {
     }
 }
 
-private struct StoryPointsBadgeView: View {
+struct StoryPointsBadgeView: View {
     let formattedPoints: String?
 
     var body: some View {

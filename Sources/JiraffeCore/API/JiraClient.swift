@@ -124,6 +124,42 @@ public struct JiraClient: Sendable {
         )
     }
 
+    public func fetchTicketDetail(
+        key: String,
+        estimationFieldId: String? = nil
+    ) async throws -> TicketDetail {
+        let resolvedEstimationField: String
+        if let estimationFieldId, !estimationFieldId.isEmpty {
+            resolvedEstimationField = estimationFieldId
+        } else {
+            resolvedEstimationField = await fetchEstimationFieldId()
+        }
+
+        let fields = [
+            "summary",
+            "description",
+            "status",
+            "issuetype",
+            "priority",
+            "assignee",
+            "reporter",
+            "labels",
+            "created",
+            "updated",
+            "parent",
+            "subtasks",
+            "comment",
+            resolvedEstimationField
+        ].joined(separator: ",")
+
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let data = try await getRawData(
+            path: "/rest/api/3/issue/\(encodedKey)",
+            queryItems: [URLQueryItem(name: "fields", value: fields)]
+        )
+        return try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
+    }
+
     // MARK: - Endpoints
 
     private func fetchBoard() async throws -> BoardSummary {
@@ -299,6 +335,17 @@ public struct JiraClient: Sendable {
                 rawCount: dto.issues.count,
                 tickets: dto.issues.map { $0.toDomain() }
             )
+        } catch {
+            throw JiraClientError.decodingError(error.localizedDescription)
+        }
+    }
+
+    static func decodeTicketDetail(data: Data, estimationFieldId: String) throws -> TicketDetail {
+        let decoder = JSONDecoder()
+        decoder.userInfo[estimationFieldCodingKey] = estimationFieldId
+        do {
+            let dto = try decoder.decode(IssueDetailDTO.self, from: data)
+            return dto.toDomain()
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
@@ -487,6 +534,195 @@ private struct IssueFieldsDTO: Decodable {
     }
 }
 
+private struct IssueDetailDTO: Decodable {
+    let id: String
+    let key: String
+    let fields: IssueDetailFieldsDTO
+
+    func toDomain() -> TicketDetail {
+        TicketDetail(
+            id: id,
+            key: key,
+            summary: fields.summary,
+            issueTypeName: fields.issueTypeName,
+            status: fields.status,
+            priorityName: fields.priorityName,
+            storyPoints: fields.storyPoints,
+            assignee: fields.assignee,
+            reporter: fields.reporter,
+            labels: fields.labels,
+            created: fields.created,
+            updated: fields.updated,
+            parent: fields.parent,
+            subtasks: fields.subtasks,
+            descriptionBlocks: fields.descriptionBlocks,
+            comments: fields.comments
+        )
+    }
+}
+
+private struct IssueDetailFieldsDTO: Decodable {
+    struct PriorityDTO: Decodable {
+        let name: String
+    }
+
+    struct ParentDetailDTO: Decodable {
+        struct FieldsDTO: Decodable {
+            let summary: String?
+            let issuetype: IssueFieldsDTO.IssueTypeDTO?
+        }
+        let key: String
+        let fields: FieldsDTO?
+    }
+
+    struct SubtaskDTO: Decodable {
+        struct FieldsDTO: Decodable {
+            let summary: String?
+            let issuetype: IssueFieldsDTO.IssueTypeDTO?
+            let status: IssueFieldsDTO.StatusDTO?
+        }
+        let id: String
+        let key: String
+        let fields: FieldsDTO?
+    }
+
+    struct CommentEnvelopeDTO: Decodable {
+        let comments: [CommentDTO]?
+    }
+
+    struct CommentDTO: Decodable {
+        let id: String
+        let author: IssueFieldsDTO.AssigneeDTO?
+        let created: String?
+        let updated: String?
+        let body: ADFNode?
+    }
+
+    let summary: String
+    let issueTypeName: String
+    let status: TicketStatus
+    let priorityName: String?
+    let storyPoints: Double?
+    let assignee: Assignee?
+    let reporter: Assignee?
+    let labels: [String]
+    let created: Date?
+    let updated: Date?
+    let parent: ParentReference?
+    let subtasks: [LinkedSubtask]
+    let descriptionBlocks: [RichBlock]
+    let comments: [TicketComment]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: DynamicCodingKey.self)
+        self.summary = try container.decodeIfPresent(String.self, forKey: DynamicCodingKey("summary")) ?? ""
+
+        if let issueType = try container.decodeIfPresent(IssueFieldsDTO.IssueTypeDTO.self, forKey: DynamicCodingKey("issuetype")) {
+            self.issueTypeName = issueType.name
+        } else {
+            self.issueTypeName = "Task"
+        }
+
+        if let statusDTO = try container.decodeIfPresent(IssueFieldsDTO.StatusDTO.self, forKey: DynamicCodingKey("status")) {
+            self.status = TicketStatus(
+                name: statusDTO.name,
+                category: StatusCategory(jiraKey: statusDTO.statusCategory?.key)
+            )
+        } else {
+            self.status = TicketStatus(name: "Unknown", category: .todo)
+        }
+
+        self.priorityName = (try? container.decodeIfPresent(PriorityDTO.self, forKey: DynamicCodingKey("priority")))?.name
+        self.assignee = Self.mapUser(try? container.decodeIfPresent(IssueFieldsDTO.AssigneeDTO.self, forKey: DynamicCodingKey("assignee")))
+        self.reporter = Self.mapUser(try? container.decodeIfPresent(IssueFieldsDTO.AssigneeDTO.self, forKey: DynamicCodingKey("reporter")))
+        self.labels = (try? container.decodeIfPresent([String].self, forKey: DynamicCodingKey("labels"))) ?? []
+
+        let createdRaw = try? container.decodeIfPresent(String.self, forKey: DynamicCodingKey("created"))
+        let updatedRaw = try? container.decodeIfPresent(String.self, forKey: DynamicCodingKey("updated"))
+        self.created = createdRaw.flatMap(JiraDateParser.parse)
+        self.updated = updatedRaw.flatMap(JiraDateParser.parse)
+
+        if let parentDTO = try? container.decodeIfPresent(ParentDetailDTO.self, forKey: DynamicCodingKey("parent")) {
+            self.parent = ParentReference(
+                key: parentDTO.key,
+                summary: parentDTO.fields?.summary,
+                issueTypeName: parentDTO.fields?.issuetype?.name
+            )
+        } else {
+            self.parent = nil
+        }
+
+        let subtaskDTOs = (try? container.decodeIfPresent([SubtaskDTO].self, forKey: DynamicCodingKey("subtasks"))) ?? []
+        self.subtasks = subtaskDTOs.map { dto in
+            let status = dto.fields?.status.map {
+                TicketStatus(name: $0.name, category: StatusCategory(jiraKey: $0.statusCategory?.key))
+            } ?? TicketStatus(name: "Unknown", category: .todo)
+            return LinkedSubtask(
+                id: dto.id,
+                key: dto.key,
+                summary: dto.fields?.summary ?? "",
+                issueTypeName: dto.fields?.issuetype?.name ?? "Sub-task",
+                status: status
+            )
+        }
+
+        if let descNode = try? container.decodeIfPresent(ADFNode.self, forKey: DynamicCodingKey("description")) {
+            self.descriptionBlocks = ADFParser.parseBlocks(from: descNode, prefix: "desc")
+        } else if let plainDesc = try? container.decodeIfPresent(String.self, forKey: DynamicCodingKey("description")),
+                  !plainDesc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            self.descriptionBlocks = [.paragraph(id: "desc-plain", markdown: plainDesc)]
+        } else {
+            self.descriptionBlocks = []
+        }
+
+        if let envelope = try? container.decodeIfPresent(CommentEnvelopeDTO.self, forKey: DynamicCodingKey("comment")) {
+            self.comments = (envelope.comments ?? []).map { commentDTO in
+                let blocks = commentDTO.body.map {
+                    ADFParser.parseBlocks(from: $0, prefix: "c-\(commentDTO.id)")
+                } ?? []
+                return TicketComment(
+                    id: commentDTO.id,
+                    author: Self.mapUser(commentDTO.author),
+                    created: commentDTO.created.flatMap(JiraDateParser.parse),
+                    updated: commentDTO.updated.flatMap(JiraDateParser.parse),
+                    blocks: blocks
+                )
+            }
+        } else {
+            self.comments = []
+        }
+
+        let fieldId = (decoder.userInfo[estimationFieldCodingKey] as? String)
+            ?? JiraClient.fallbackEstimationFieldId
+        let pointsKey = DynamicCodingKey(fieldId)
+        if let doubleVal = try? container.decodeIfPresent(Double.self, forKey: pointsKey) {
+            self.storyPoints = doubleVal
+        } else if let intVal = try? container.decodeIfPresent(Int.self, forKey: pointsKey) {
+            self.storyPoints = Double(intVal)
+        } else if let stringVal = try? container.decodeIfPresent(String.self, forKey: pointsKey),
+                  let parsed = Double(stringVal)
+        {
+            self.storyPoints = parsed
+        } else {
+            self.storyPoints = nil
+        }
+    }
+
+    private static func mapUser(_ dto: IssueFieldsDTO.AssigneeDTO?) -> Assignee? {
+        guard let dto else { return nil }
+        let preferredAvatar = dto.avatarUrls?["48x48"]
+            ?? dto.avatarUrls?["32x32"]
+            ?? dto.avatarUrls?["24x24"]
+            ?? dto.avatarUrls?.values.first
+        return Assignee(
+            accountId: dto.accountId,
+            displayName: dto.displayName,
+            avatarURL: preferredAvatar.flatMap(URL.init(string:))
+        )
+    }
+}
+
 public enum JiraDateParser {
     public static func parse(_ string: String) -> Date? {
         let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -494,6 +730,20 @@ public enum JiraDateParser {
             return date
         }
         let standardStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
-        return try? standardStyle.parse(string)
+        if let date = try? standardStyle.parse(string) {
+            return date
+        }
+
+        // Jira REST v3 often returns compact offsets like `2026-11-13T08:09:41.374-0600`.
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSZ", "yyyy-MM-dd'T'HH:mm:ssZ"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: string) {
+                return date
+            }
+        }
+        return nil
     }
 }

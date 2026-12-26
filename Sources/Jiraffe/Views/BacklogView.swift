@@ -5,6 +5,7 @@ import SwiftUI
 struct BacklogView: View {
     @Bindable var viewModel: BacklogViewModel
     @Binding var showSettingsSheet: Bool
+    let onOpenTicket: (Ticket) -> Void
 
     var body: some View {
         ZStack {
@@ -146,7 +147,8 @@ struct BacklogView: View {
                                     onToggle: { viewModel.toggleSection(section.id) },
                                     browseURLProvider: { ticket in
                                         viewModel.browseURL(for: ticket)
-                                    }
+                                    },
+                                    onOpenTicket: onOpenTicket
                                 )
                             }
                         }

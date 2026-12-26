@@ -36,22 +36,29 @@ struct TabWorkspaceStoreTests {
         store.closeTab(boardID)
         #expect(store.tabs.count == 1)
 
-        // Opening a non-pinned tab selects it
-        let extraTab = SidebarTab(
-            id: "extra-1",
-            kind: .board(boardId: 9999),
-            title: "DEMO-6842",
-            subtitle: "Story",
-            systemImage: "doc.text",
-            isPinned: false
+        // Opening a ticket tab selects it and deduplicates repeat opens
+        let ticket = Ticket(
+            id: "1",
+            key: "DEMO-6842",
+            summary: "Checkout | Localization | Currency",
+            issueTypeName: "Story",
+            status: TicketStatus(name: "Done", category: .done)
         )
-        store.openOrSelect(extraTab)
+        store.openTicket(ticket)
         #expect(store.tabs.count == 2)
-        #expect(store.selectedTabID == "extra-1")
+        #expect(store.ticketTabs.count == 1)
+        #expect(store.selectedTabID == "ticket-DEMO-6842")
+        #expect(store.canCloseSelectedTab)
+
+        // Opening the same ticket again focuses existing tab without duplicating
+        store.openTicket(ticket)
+        #expect(store.tabs.count == 2)
 
         // Closing it falls back to the board tab
-        store.closeTab("extra-1")
+        store.closeTab("ticket-DEMO-6842")
         #expect(store.tabs.count == 1)
+        #expect(store.ticketTabs.isEmpty)
         #expect(store.selectedTabID == boardID)
+        #expect(!store.canCloseSelectedTab)
     }
 }
