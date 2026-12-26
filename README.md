@@ -1,6 +1,7 @@
-<img src="Resources/AppIcon.png" alt="Jiraffe app icon" width="128" height="128" />
-
-# Jiraffe
+<div align="center">
+  <img src="Resources/AppIcon.png" alt="Jiraffe app icon" width="128" height="128" />
+  <h1>Jiraffe</h1>
+</div>
 
 Lightweight native macOS SwiftUI client for viewing a Jira Scrum board backlog.
 
