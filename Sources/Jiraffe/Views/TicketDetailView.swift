@@ -11,6 +11,8 @@ struct TicketDetailView: View {
     let onDetailLoaded: (TicketDetail) -> Void
     let onCloseTab: () -> Void
 
+    @Environment(ZoomController.self) private var zoomController
+
     private var entry: TicketDetailEntry {
         detailStore.entry(for: ticketKey)
     }
@@ -40,21 +42,25 @@ struct TicketDetailView: View {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            ScrollView {
-                HStack(alignment: .top, spacing: 20) {
-                    mainColumn
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            ZoomableContainer(scale: zoomController.scale) {
+                ScrollView {
+                    HStack(alignment: .top, spacing: 20) {
+                        mainColumn
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                    inspectorColumn
-                        .frame(width: 260)
+                        inspectorColumn
+                            .frame(width: 260)
+                    }
+                    .padding(20)
                 }
-                .padding(20)
             }
         }
         .navigationTitle(ticketKey)
         .navigationSubtitle(issueTypeName)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                ZoomToolbarBadge()
+
                 Button {
                     copyToPasteboard(ticketKey)
                 } label: {

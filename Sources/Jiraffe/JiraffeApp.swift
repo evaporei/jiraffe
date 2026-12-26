@@ -54,14 +54,39 @@ enum JiraffeEntryPoint {
 }
 
 final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
+    var onCommandEqualsZoomIn: (@MainActor () -> Void)?
+    private var keyMonitor: Any?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         applyFallbackDockIconIfNeeded()
+        installZoomKeyMonitor()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    @MainActor
+    private func installZoomKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // Handle `⌘=` (without Shift) as Zoom In alongside the menu item's `⌘+`.
+            if flags == .command, event.charactersIgnoringModifiers == "=" {
+                self?.onCommandEqualsZoomIn?()
+                return nil
+            }
+            return event
+        }
     }
 
     @MainActor
@@ -91,6 +116,7 @@ struct JiraffeApp: App {
     @State private var tabStore = TabWorkspaceStore()
     @State private var viewModel = BacklogViewModel()
     @State private var ticketDetailStore = TicketDetailStore()
+    @State private var zoomController = ZoomController()
     @State private var showSettingsSheet = false
 
     var body: some Scene {
@@ -101,7 +127,13 @@ struct JiraffeApp: App {
                 ticketDetailStore: ticketDetailStore,
                 showSettingsSheet: $showSettingsSheet
             )
+            .environment(zoomController)
             .frame(minWidth: 920, minHeight: 520)
+            .onAppear {
+                appDelegate.onCommandEqualsZoomIn = { [zoomController] in
+                    zoomController.zoomIn()
+                }
+            }
         }
         .defaultSize(width: 1260, height: 780)
         .commands {
@@ -112,6 +144,27 @@ struct JiraffeApp: App {
                     showSettingsSheet = true
                 }
                 .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(after: .toolbar) {
+                Divider()
+
+                Button("Zoom In") {
+                    zoomController.zoomIn()
+                }
+                .keyboardShortcut("+", modifiers: .command)
+                .disabled(!zoomController.canZoomIn)
+
+                Button("Zoom Out") {
+                    zoomController.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(!zoomController.canZoomOut)
+
+                Button("Actual Size") {
+                    zoomController.reset()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(zoomController.isDefault)
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Close Tab") {

@@ -7,12 +7,16 @@ struct BacklogView: View {
     @Binding var showSettingsSheet: Bool
     let onOpenTicket: (Ticket) -> Void
 
+    @Environment(ZoomController.self) private var zoomController
+
     var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            content
+            ZoomableContainer(scale: zoomController.scale) {
+                content
+            }
         }
         .navigationTitle(viewModel.boardTitle)
         .navigationSubtitle(viewModel.boardSubtitle)
@@ -23,6 +27,8 @@ struct BacklogView: View {
         )
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                ZoomToolbarBadge()
+
                 Toggle(isOn: $viewModel.hideEmptySprints) {
                     Label("Hide Empty Sprints", systemImage: "line.3.horizontal.decrease.circle")
                 }
@@ -36,6 +42,19 @@ struct BacklogView: View {
                     Button("Collapse All Sections") {
                         viewModel.collapseAll()
                     }
+                    Divider()
+                    Button("Zoom In (⌘+)") {
+                        zoomController.zoomIn()
+                    }
+                    .disabled(!zoomController.canZoomIn)
+                    Button("Zoom Out (⌘-)") {
+                        zoomController.zoomOut()
+                    }
+                    .disabled(!zoomController.canZoomOut)
+                    Button("Actual Size (⌘0)") {
+                        zoomController.reset()
+                    }
+                    .disabled(zoomController.isDefault)
                     if let url = viewModel.activeConfig?.backlogWebURL ?? JiraConfig(apiToken: "").backlogWebURL {
                         Divider()
                         Button("Open Board in Browser") {
