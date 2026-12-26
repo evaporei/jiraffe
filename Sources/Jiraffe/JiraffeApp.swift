@@ -88,16 +88,22 @@ final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
 
 struct JiraffeApp: App {
     @NSApplicationDelegateAdaptor(JiraffeAppDelegate.self) private var appDelegate
+    @State private var tabStore = TabWorkspaceStore()
     @State private var viewModel = BacklogViewModel()
     @State private var showSettingsSheet = false
 
     var body: some Scene {
         WindowGroup {
-            BacklogView(viewModel: viewModel, showSettingsSheet: $showSettingsSheet)
-                .frame(minWidth: 780, minHeight: 500)
+            WorkspaceView(
+                tabStore: tabStore,
+                viewModel: viewModel,
+                showSettingsSheet: $showSettingsSheet
+            )
+            .frame(minWidth: 920, minHeight: 520)
         }
-        .defaultSize(width: 1140, height: 780)
+        .defaultSize(width: 1260, height: 780)
         .commands {
+            SidebarCommands()
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .appSettings) {
                 Button("Settings…") {

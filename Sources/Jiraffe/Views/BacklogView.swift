@@ -76,14 +76,6 @@ struct BacklogView: View {
                 .help("Jira connection settings (⌘,)")
             }
         }
-        .sheet(isPresented: $showSettingsSheet) {
-            SettingsView(
-                activeConfig: viewModel.activeConfig,
-                onSaved: {
-                    Task { await viewModel.reloadCredentialsAfterSettingsChange() }
-                }
-            )
-        }
         .task {
             await viewModel.loadIfNeeded()
         }
