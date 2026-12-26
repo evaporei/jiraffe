@@ -1,12 +1,12 @@
 import Foundation
 import Observation
 
-public enum SidebarTabKind: Sendable, Hashable {
+public enum SidebarTabKind: Sendable, Hashable, Codable {
     case board(boardId: Int)
     case ticket(key: String)
 }
 
-public struct SidebarTab: Sendable, Identifiable, Hashable {
+public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
     public let id: String
     public let kind: SidebarTabKind
     public var title: String
@@ -85,12 +85,47 @@ public struct SidebarTab: Sendable, Identifiable, Hashable {
 @Observable
 public final class TabWorkspaceStore {
     public private(set) var tabs: [SidebarTab]
-    public var selectedTabID: SidebarTab.ID?
+    public var selectedTabID: SidebarTab.ID? {
+        didSet {
+            guard !isHydrating, selectedTabID != oldValue else { return }
+            persist()
+        }
+    }
 
-    public init(initialTabs: [SidebarTab]? = nil) {
-        let resolvedTabs = initialTabs ?? [SidebarTab.boardTab()]
-        self.tabs = resolvedTabs
-        self.selectedTabID = resolvedTabs.first?.id
+    private let persistenceStore: PersistenceStore
+    private var isHydrating = true
+
+    public init(
+        initialTabs: [SidebarTab]? = nil,
+        persistenceStore: PersistenceStore = PersistenceStore()
+    ) {
+        self.persistenceStore = persistenceStore
+        if let initialTabs {
+            self.tabs = initialTabs
+            self.selectedTabID = initialTabs.first?.id
+        } else if let saved = persistenceStore.loadTabsState(), !saved.tabs.isEmpty {
+            var restoredTabs = saved.tabs
+            let hasBoardTab = restoredTabs.contains {
+                if case .board = $0.kind { return true }
+                return false
+            }
+            if !hasBoardTab {
+                restoredTabs.insert(SidebarTab.boardTab(), at: 0)
+            }
+            self.tabs = restoredTabs
+            if let savedSelection = saved.selectedTabID,
+               restoredTabs.contains(where: { $0.id == savedSelection })
+            {
+                self.selectedTabID = savedSelection
+            } else {
+                self.selectedTabID = restoredTabs.first?.id
+            }
+        } else {
+            let defaultTabs = [SidebarTab.boardTab()]
+            self.tabs = defaultTabs
+            self.selectedTabID = defaultTabs.first?.id
+        }
+        self.isHydrating = false
     }
 
     public var selectedTab: SidebarTab? {
@@ -134,11 +169,14 @@ public final class TabWorkspaceStore {
     public func updateTicketTab(from detail: TicketDetail) {
         let tabID = "ticket-\(detail.key)"
         guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
-        tabs[index] = SidebarTab.ticketTab(
+        let updated = SidebarTab.ticketTab(
             key: detail.key,
             summary: detail.summary,
             issueTypeName: detail.issueTypeName
         )
+        guard tabs[index] != updated else { return }
+        tabs[index] = updated
+        persist()
     }
 
     public func closeSelectedTab() {
@@ -153,6 +191,7 @@ public final class TabWorkspaceStore {
         }
         tabs.append(tab)
         selectedTabID = tab.id
+        persist()
     }
 
     public func closeTab(_ tabID: SidebarTab.ID) {
@@ -166,6 +205,7 @@ public final class TabWorkspaceStore {
             let fallbackIndex = max(0, min(index - 1, tabs.count - 1))
             selectedTabID = tabs.indices.contains(fallbackIndex) ? tabs[fallbackIndex].id : nil
         }
+        persist()
     }
 
     public func syncPrimaryBoardTab(board: BoardSummary) {
@@ -178,6 +218,7 @@ public final class TabWorkspaceStore {
             if case .board = $0.kind { return true }
             return false
         }) {
+            guard tabs[index] != updated else { return }
             let wasSelected = selectedTabID == tabs[index].id
             tabs[index] = updated
             if wasSelected {
@@ -189,5 +230,12 @@ public final class TabWorkspaceStore {
                 selectedTabID = updated.id
             }
         }
+        persist()
+    }
+
+    private func persist() {
+        persistenceStore.saveTabsState(
+            PersistedTabsState(tabs: tabs, selectedTabID: selectedTabID)
+        )
     }
 }

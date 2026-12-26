@@ -1,0 +1,121 @@
+import Foundation
+
+public struct PersistedTabsState: Sendable, Equatable, Codable {
+    public let tabs: [SidebarTab]
+    public let selectedTabID: String?
+
+    public init(tabs: [SidebarTab], selectedTabID: String?) {
+        self.tabs = tabs
+        self.selectedTabID = selectedTabID
+    }
+}
+
+public struct PersistedBacklogState: Sendable, Equatable, Codable {
+    public let expandedSectionIDs: [String]?
+    public let hideEmptySprints: Bool
+
+    public init(expandedSectionIDs: [String]?, hideEmptySprints: Bool) {
+        self.expandedSectionIDs = expandedSectionIDs
+        self.hideEmptySprints = hideEmptySprints
+    }
+}
+
+public struct PersistedTicketCacheEntry: Sendable, Equatable, Codable {
+    public let key: String
+    public let preview: Ticket?
+    public let detail: TicketDetail?
+
+    public init(key: String, preview: Ticket?, detail: TicketDetail?) {
+        self.key = key
+        self.preview = preview
+        self.detail = detail
+    }
+}
+
+public struct PersistenceStore: Sendable {
+    public static let disabled = PersistenceStore(baseDirectoryURL: nil, isEnabled: false)
+
+    public let baseDirectoryURL: URL?
+    private let isEnabled: Bool
+
+    public init(baseDirectoryURL: URL? = nil, isEnabled: Bool = true) {
+        self.isEnabled = isEnabled
+        if !isEnabled {
+            self.baseDirectoryURL = nil
+        } else if let baseDirectoryURL {
+            self.baseDirectoryURL = baseDirectoryURL
+        } else {
+            let appSupport = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            ).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+            self.baseDirectoryURL = appSupport.appendingPathComponent("Jiraffe", isDirectory: true)
+        }
+    }
+
+    // MARK: - Tabs State
+
+    public func loadTabsState() -> PersistedTabsState? {
+        load(PersistedTabsState.self, filename: "tabs-state.json")
+    }
+
+    public func saveTabsState(_ state: PersistedTabsState) {
+        save(state, filename: "tabs-state.json")
+    }
+
+    // MARK: - Backlog UI State
+
+    public func loadBacklogState() -> PersistedBacklogState? {
+        load(PersistedBacklogState.self, filename: "backlog-state.json")
+    }
+
+    public func saveBacklogState(_ state: PersistedBacklogState) {
+        save(state, filename: "backlog-state.json")
+    }
+
+    // MARK: - Board Cache
+
+    public func loadBoardSnapshot() -> BoardSnapshot? {
+        load(BoardSnapshot.self, filename: "board-cache.json")
+    }
+
+    public func saveBoardSnapshot(_ snapshot: BoardSnapshot) {
+        save(snapshot, filename: "board-cache.json")
+    }
+
+    // MARK: - Ticket Cache
+
+    public func loadTicketCache() -> [String: PersistedTicketCacheEntry] {
+        load([String: PersistedTicketCacheEntry].self, filename: "tickets-cache.json") ?? [:]
+    }
+
+    public func saveTicketCache(_ cache: [String: PersistedTicketCacheEntry]) {
+        save(cache, filename: "tickets-cache.json")
+    }
+
+    // MARK: - File I/O
+
+    private func load<T: Decodable>(_ type: T.Type, filename: String) -> T? {
+        guard isEnabled, let dir = baseDirectoryURL else { return nil }
+        let fileURL = dir.appendingPathComponent(filename)
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(T.self, from: data)
+    }
+
+    private func save<T: Encodable>(_ value: T, filename: String) {
+        guard isEnabled, let dir = baseDirectoryURL else { return }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(value)
+            let fileURL = dir.appendingPathComponent(filename)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Persistence failures shouldn't crash interactive UI flows.
+        }
+    }
+}

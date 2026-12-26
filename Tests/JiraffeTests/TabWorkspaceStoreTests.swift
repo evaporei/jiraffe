@@ -6,7 +6,7 @@ struct TabWorkspaceStoreTests {
     @Test("Starts with the pinned Platform Core board tab selected")
     @MainActor
     func initializesWithPinnedBoardTab() {
-        let store = TabWorkspaceStore()
+        let store = TabWorkspaceStore(persistenceStore: .disabled)
         #expect(store.tabs.count == 1)
         #expect(store.selectedTab?.title == "Scrum Board")
         #expect(store.selectedTab?.isPinned == true)
@@ -15,7 +15,7 @@ struct TabWorkspaceStoreTests {
     @Test("Updates the board tab metadata when a snapshot loads")
     @MainActor
     func syncsBoardTabMetadata() {
-        let store = TabWorkspaceStore()
+        let store = TabWorkspaceStore(persistenceStore: .disabled)
         let board = BoardSummary(id: 2042, name: "Platform Team", projectKey: "PLAT")
 
         store.syncPrimaryBoardTab(board: board)
@@ -29,7 +29,7 @@ struct TabWorkspaceStoreTests {
     @Test("Opens, switches, and closes non-pinned tabs while preserving pinned board tab")
     @MainActor
     func managesDynamicTabs() {
-        let store = TabWorkspaceStore()
+        let store = TabWorkspaceStore(persistenceStore: .disabled)
         let boardID = store.tabs[0].id
 
         // Pinned tab cannot be closed

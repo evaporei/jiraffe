@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ParentReference: Sendable, Equatable {
+public struct ParentReference: Sendable, Equatable, Codable {
     public let key: String
     public let summary: String?
     public let issueTypeName: String?
@@ -12,7 +12,7 @@ public struct ParentReference: Sendable, Equatable {
     }
 }
 
-public struct LinkedSubtask: Sendable, Equatable, Identifiable {
+public struct LinkedSubtask: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let key: String
     public let summary: String
@@ -34,7 +34,7 @@ public struct LinkedSubtask: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct TicketComment: Sendable, Equatable, Identifiable {
+public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let author: Assignee?
     public let created: Date?
@@ -56,7 +56,7 @@ public struct TicketComment: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct TicketDetail: Sendable, Equatable, Identifiable {
+public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let key: String
     public let summary: String

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct BoardSummary: Sendable, Equatable, Identifiable {
+public struct BoardSummary: Sendable, Equatable, Identifiable, Codable {
     public let id: Int
     public let name: String
     public let projectKey: String?
@@ -25,7 +25,7 @@ public enum SprintState: String, Sendable, Equatable, Codable {
     }
 }
 
-public struct Sprint: Sendable, Equatable, Identifiable {
+public struct Sprint: Sendable, Equatable, Identifiable, Codable {
     public let id: Int
     public let name: String
     public let state: SprintState
@@ -53,7 +53,7 @@ public struct Sprint: Sendable, Equatable, Identifiable {
     }
 }
 
-public enum StatusCategory: String, Sendable, Equatable {
+public enum StatusCategory: String, Sendable, Equatable, Codable {
     case todo
     case inProgress
     case done
@@ -70,7 +70,7 @@ public enum StatusCategory: String, Sendable, Equatable {
     }
 }
 
-public struct TicketStatus: Sendable, Equatable {
+public struct TicketStatus: Sendable, Equatable, Codable {
     public let name: String
     public let category: StatusCategory
 
@@ -84,7 +84,7 @@ public struct TicketStatus: Sendable, Equatable {
     }
 }
 
-public struct Assignee: Sendable, Equatable {
+public struct Assignee: Sendable, Equatable, Codable {
     public let accountId: String?
     public let displayName: String
     public let avatarURL: URL?
@@ -109,7 +109,7 @@ public struct Assignee: Sendable, Equatable {
     }
 }
 
-public struct Ticket: Sendable, Equatable, Identifiable {
+public struct Ticket: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let key: String
     public let summary: String
@@ -176,12 +176,12 @@ public struct PointsSummary: Sendable, Equatable {
     }
 }
 
-public enum BacklogSectionKind: Sendable, Equatable {
+public enum BacklogSectionKind: Sendable, Equatable, Codable {
     case sprint(Sprint)
     case backlog
 }
 
-public struct BacklogSection: Sendable, Equatable, Identifiable {
+public struct BacklogSection: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let kind: BacklogSectionKind
     public let tickets: [Ticket]
@@ -248,7 +248,7 @@ public struct BacklogSection: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct BoardSnapshot: Sendable, Equatable {
+public struct BoardSnapshot: Sendable, Equatable, Codable {
     public let board: BoardSummary
     public let estimationFieldId: String
     public let sections: [BacklogSection]

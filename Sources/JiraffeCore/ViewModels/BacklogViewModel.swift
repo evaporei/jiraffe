@@ -10,19 +10,44 @@ public final class BacklogViewModel {
     public private(set) var errorMessage: String?
 
     public var searchText: String = ""
-    public var hideEmptySprints: Bool = false
+    public var hideEmptySprints: Bool = false {
+        didSet {
+            guard !isHydrating, hideEmptySprints != oldValue else { return }
+            persistUIState()
+        }
+    }
     public var expandedSectionIDs: Set<String> = []
 
     private var hasInitializedExpansion = false
+    private var hasRefreshedThisSession = false
+    private var isHydrating = true
     private let credentialProvider: CredentialProvider
+    private let persistenceStore: PersistenceStore
     private let clientFactory: @Sendable (JiraConfig) -> JiraClient
 
     public init(
         credentialProvider: CredentialProvider = CredentialProvider(),
+        persistenceStore: PersistenceStore = PersistenceStore(),
         clientFactory: @escaping @Sendable (JiraConfig) -> JiraClient = { JiraClient(config: $0) }
     ) {
         self.credentialProvider = credentialProvider
+        self.persistenceStore = persistenceStore
         self.clientFactory = clientFactory
+
+        if let cachedSnapshot = persistenceStore.loadBoardSnapshot() {
+            self.snapshot = cachedSnapshot
+        }
+        if let savedUI = persistenceStore.loadBacklogState() {
+            self.hideEmptySprints = savedUI.hideEmptySprints
+            if let savedExpanded = savedUI.expandedSectionIDs {
+                self.expandedSectionIDs = Set(savedExpanded)
+                self.hasInitializedExpansion = true
+            }
+        } else if let cachedSnapshot = self.snapshot {
+            self.expandedSectionIDs = Self.defaultExpandedSectionIDs(for: cachedSnapshot.sections)
+            self.hasInitializedExpansion = true
+        }
+        self.isHydrating = false
     }
 
     public var boardTitle: String {
@@ -88,19 +113,25 @@ public final class BacklogViewModel {
         } else {
             expandedSectionIDs.insert(sectionID)
         }
+        hasInitializedExpansion = true
+        persistUIState()
     }
 
     public func expandAll() {
         guard let snapshot else { return }
         expandedSectionIDs = Set(snapshot.sections.map(\.id))
+        hasInitializedExpansion = true
+        persistUIState()
     }
 
     public func collapseAll() {
         expandedSectionIDs.removeAll()
+        hasInitializedExpansion = true
+        persistUIState()
     }
 
     public func loadIfNeeded() async {
-        guard snapshot == nil && !isLoading else { return }
+        guard !hasRefreshedThisSession && !isLoading else { return }
         await refresh()
     }
 
@@ -115,10 +146,13 @@ public final class BacklogViewModel {
             let client = clientFactory(config)
             let fetched = try await client.fetchBoardSnapshot()
             self.snapshot = fetched
+            self.hasRefreshedThisSession = true
+            persistenceStore.saveBoardSnapshot(fetched)
 
             if !hasInitializedExpansion {
                 expandedSectionIDs = Self.defaultExpandedSectionIDs(for: fetched.sections)
                 hasInitializedExpansion = true
+                persistUIState()
             }
         } catch {
             self.errorMessage = error.localizedDescription
@@ -132,7 +166,17 @@ public final class BacklogViewModel {
 
     public func reloadCredentialsAfterSettingsChange() async {
         hasInitializedExpansion = false
+        hasRefreshedThisSession = false
         await refresh()
+    }
+
+    private func persistUIState() {
+        persistenceStore.saveBacklogState(
+            PersistedBacklogState(
+                expandedSectionIDs: hasInitializedExpansion ? expandedSectionIDs.sorted() : nil,
+                hideEmptySprints: hideEmptySprints
+            )
+        )
     }
 
     // MARK: - Helpers

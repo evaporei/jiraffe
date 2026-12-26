@@ -1,6 +1,6 @@
 import Foundation
 
-public enum RichBlock: Sendable, Equatable, Identifiable {
+public enum RichBlock: Sendable, Equatable, Identifiable, Codable {
     case heading(id: String, level: Int, markdown: String)
     case paragraph(id: String, markdown: String)
     case bulletList(id: String, items: [String])
