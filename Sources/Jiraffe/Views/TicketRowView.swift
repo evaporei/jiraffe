@@ -2,34 +2,33 @@ import AppKit
 import JiraffeCore
 import SwiftUI
 
-enum TicketColumnLayout {
-    static let statusWidth: CGFloat = 152
-    static let pointsWidth: CGFloat = 44
-    static let assigneeWidth: CGFloat = 175
-}
-
 struct TicketRowView: View {
     let ticket: Ticket
     let browseURL: URL?
     let onOpenTicket: (Ticket) -> Void
 
+    @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
 
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: metrics.pt(12)) {
             // Issue Type + Key + Summary
-            HStack(spacing: 8) {
-                IssueTypeIconView(issueTypeName: ticket.issueTypeName, size: 12)
-                    .frame(width: 16, height: 16)
+            HStack(spacing: metrics.pt(8)) {
+                IssueTypeIconView(issueTypeName: ticket.issueTypeName, size: 12 * metrics.scale)
+                    .frame(width: metrics.pt(16), height: metrics.pt(16))
                     .help(ticket.issueTypeName)
 
                 Text(ticket.key)
-                    .font(.system(.callout, design: .monospaced).weight(.medium))
+                    .font(metrics.mono(12, weight: .medium))
                     .foregroundStyle(.secondary)
                     .fixedSize()
 
                 Text(ticket.summary)
-                    .font(.body)
+                    .font(metrics.body)
                     .foregroundStyle(ticket.status.category == .done ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -39,18 +38,18 @@ struct TicketRowView: View {
 
             // Status
             StatusBadgeView(status: ticket.status)
-                .frame(width: TicketColumnLayout.statusWidth, alignment: .leading)
+                .frame(width: metrics.statusColumnWidth, alignment: .leading)
 
             // Story Points
             StoryPointsBadgeView(formattedPoints: ticket.formattedStoryPoints)
-                .frame(width: TicketColumnLayout.pointsWidth, alignment: .center)
+                .frame(width: metrics.pointsColumnWidth, alignment: .center)
 
             // Assignee
             assigneeColumn
-                .frame(width: TicketColumnLayout.assigneeWidth, alignment: .leading)
+                .frame(width: metrics.assigneeColumnWidth, alignment: .leading)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, metrics.pt(14))
+        .padding(.vertical, metrics.pt(8))
         .background(isHovered ? Color.primary.opacity(0.045) : Color.clear)
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -84,18 +83,18 @@ struct TicketRowView: View {
     }
 
     private var assigneeColumn: some View {
-        HStack(spacing: 7) {
-            AvatarView(assignee: ticket.assignee, size: 20)
+        HStack(spacing: metrics.pt(7)) {
+            AvatarView(assignee: ticket.assignee, size: metrics.pt(20))
             if let assignee = ticket.assignee {
                 Text(assignee.displayName)
-                    .font(.callout)
+                    .font(metrics.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(assignee.displayName)
             } else {
                 Text("Unassigned")
-                    .font(.callout)
+                    .font(metrics.callout)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
@@ -144,14 +143,20 @@ struct IssueTypeIconView: View {
 struct StatusBadgeView: View {
     let status: TicketStatus
 
+    @Environment(ZoomController.self) private var zoomController
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     var body: some View {
         Text(status.name)
-            .font(.caption.weight(.semibold))
+            .font(metrics.font(11, weight: .semibold))
             .foregroundStyle(foregroundColor)
             .lineLimit(1)
             .truncationMode(.tail)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.horizontal, metrics.pt(8))
+            .padding(.vertical, metrics.pt(3))
             .background(backgroundColor, in: Capsule())
             .help(status.name)
     }
@@ -188,19 +193,25 @@ struct StatusBadgeView: View {
 struct StoryPointsBadgeView: View {
     let formattedPoints: String?
 
+    @Environment(ZoomController.self) private var zoomController
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     var body: some View {
         if let formattedPoints {
             Text(formattedPoints)
-                .font(.caption.weight(.semibold))
+                .font(metrics.font(11, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .frame(minWidth: 26)
+                .padding(.horizontal, metrics.pt(7))
+                .padding(.vertical, metrics.pt(2))
+                .frame(minWidth: metrics.pt(26))
                 .background(Color(nsColor: .quaternaryLabelColor).opacity(0.45), in: Capsule())
         } else {
             Text("—")
-                .font(.caption)
+                .font(metrics.caption)
                 .foregroundStyle(.tertiary)
         }
     }

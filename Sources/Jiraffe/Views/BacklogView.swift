@@ -9,14 +9,16 @@ struct BacklogView: View {
 
     @Environment(ZoomController.self) private var zoomController
 
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            ZoomableContainer(scale: zoomController.scale) {
-                content
-            }
+            content
         }
         .navigationTitle(viewModel.boardTitle)
         .navigationSubtitle(viewModel.boardSubtitle)
@@ -158,7 +160,7 @@ struct BacklogView: View {
                     }
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 12) {
+                        LazyVStack(spacing: metrics.pt(12)) {
                             ForEach(viewModel.filteredSections) { section in
                                 SprintSectionView(
                                     section: section,
@@ -171,7 +173,7 @@ struct BacklogView: View {
                                 )
                             }
                         }
-                        .padding(16)
+                        .padding(metrics.pt(16))
                     }
                 }
             }

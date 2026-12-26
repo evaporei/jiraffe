@@ -140,53 +140,53 @@ private struct SidebarTabRowView: View {
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
 
-    private var scale: Double {
-        zoomController.scale
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
     }
 
     var body: some View {
-        HStack(spacing: 8 * scale) {
+        HStack(spacing: metrics.pt(8)) {
             tabIcon
-                .frame(width: 18 * scale)
+                .frame(width: metrics.pt(18))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(tab.title)
                     .font(
                         isTicketTab
-                            ? .system(size: 12 * scale, weight: .medium, design: .monospaced)
-                            : .system(size: 13 * scale)
+                            ? metrics.mono(12, weight: .medium)
+                            : metrics.body
                     )
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if let subtitle = tab.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 10.5 * scale))
+                        .font(metrics.font(10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: metrics.pt(4))
 
             if let onClose, isHovered || isSelected {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10 * scale, weight: .semibold))
+                        .font(metrics.font(10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 16 * scale, height: 16 * scale)
+                        .frame(width: metrics.pt(16), height: metrics.pt(16))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Close tab")
             } else if let badgeCount {
                 Text("\(badgeCount)")
-                    .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
+                    .font(metrics.font(10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 2 * scale)
+        .padding(.vertical, metrics.pt(2))
         .onHover { hovering in
             isHovered = hovering
         }
@@ -199,7 +199,7 @@ private struct SidebarTabRowView: View {
 
     private var tabIcon: some View {
         Image(systemName: tab.systemImage)
-            .font(.system(size: 12.5 * scale))
+            .font(metrics.font(12.5))
             .foregroundStyle(iconColor)
     }
 

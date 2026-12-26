@@ -8,6 +8,12 @@ struct SprintSectionView: View {
     let browseURLProvider: (Ticket) -> URL?
     let onOpenTicket: (Ticket) -> Void
 
+    @Environment(ZoomController.self) private var zoomController
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             headerButton
@@ -18,12 +24,12 @@ struct SprintSectionView: View {
                 if section.tickets.isEmpty {
                     HStack {
                         Text(section.isBacklog ? "No issues in backlog" : "No issues in this sprint")
-                            .font(.callout)
+                            .font(metrics.callout)
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
+                    .padding(.horizontal, metrics.pt(16))
+                    .padding(.vertical, metrics.pt(14))
                 } else {
                     columnHeader
                     Divider()
@@ -36,7 +42,7 @@ struct SprintSectionView: View {
                             )
                             if index < section.tickets.count - 1 {
                                 Divider()
-                                    .padding(.leading, 38)
+                                    .padding(.leading, metrics.pt(38))
                             }
                         }
                     }
@@ -44,9 +50,9 @@ struct SprintSectionView: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
                 .strokeBorder(
                     section.isActiveSprint
                         ? Color.accentColor.opacity(0.45)
@@ -58,83 +64,83 @@ struct SprintSectionView: View {
 
     private var headerButton: some View {
         Button(action: onToggle) {
-            HStack(spacing: 10) {
+            HStack(spacing: metrics.pt(10)) {
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
+                    .font(metrics.font(11, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .animation(.easeInOut(duration: 0.15), value: isExpanded)
-                    .frame(width: 12)
+                    .frame(width: metrics.pt(12))
 
                 Text(section.title)
-                    .font(.headline)
+                    .font(metrics.headline)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 if section.isActiveSprint {
                     Text("ACTIVE")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(metrics.font(10, weight: .bold))
                         .foregroundStyle(.green)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, metrics.pt(6))
+                        .padding(.vertical, metrics.pt(2))
                         .background(Color.green.opacity(0.14), in: Capsule())
                 } else if section.isExternalSprint {
                     Text("SHARED")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(metrics.font(10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, metrics.pt(6))
+                        .padding(.vertical, metrics.pt(2))
                         .background(Color.secondary.opacity(0.12), in: Capsule())
                         .help("Origin board ID: \(section.sprint?.originBoardId ?? 0)")
                 }
 
                 if let dateRange = formattedDateRange {
                     Text(dateRange)
-                        .font(.subheadline)
+                        .font(metrics.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
 
                 Text(issueCountLabel)
-                    .font(.subheadline)
+                    .font(metrics.subheadline)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
 
-                Spacer(minLength: 12)
+                Spacer(minLength: metrics.pt(12))
 
                 pointsSummaryPills
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.horizontal, metrics.pt(14))
+            .padding(.vertical, metrics.pt(11))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
     private var columnHeader: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: metrics.pt(12)) {
             Text("Ticket")
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Text("Status")
-                .frame(width: TicketColumnLayout.statusWidth, alignment: .leading)
+                .frame(width: metrics.statusColumnWidth, alignment: .leading)
 
             Text("Pts")
-                .frame(width: TicketColumnLayout.pointsWidth, alignment: .center)
+                .frame(width: metrics.pointsColumnWidth, alignment: .center)
 
             Text("Assignee")
-                .frame(width: TicketColumnLayout.assigneeWidth, alignment: .leading)
+                .frame(width: metrics.assigneeColumnWidth, alignment: .leading)
         }
-        .font(.caption.weight(.medium))
+        .font(metrics.font(11, weight: .medium))
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, metrics.pt(14))
+        .padding(.vertical, metrics.pt(6))
         .background(Color(nsColor: .quaternaryLabelColor).opacity(0.12))
     }
 
     private var pointsSummaryPills: some View {
         let summary = section.pointsSummary
-        return HStack(spacing: 5) {
+        return HStack(spacing: metrics.pt(5)) {
             PointBucketPill(
                 value: summary.todo,
                 foreground: Color(nsColor: .secondaryLabelColor),
@@ -183,14 +189,20 @@ private struct PointBucketPill: View {
     let background: Color
     let tooltip: String
 
+    @Environment(ZoomController.self) private var zoomController
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     var body: some View {
         Text(StoryPointsFormatter.format(value))
-            .font(.caption.weight(.semibold))
+            .font(metrics.font(11, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(foreground)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .frame(minWidth: 24)
+            .padding(.horizontal, metrics.pt(7))
+            .padding(.vertical, metrics.pt(2))
+            .frame(minWidth: metrics.pt(24))
             .background(background, in: Capsule())
             .help(tooltip)
     }

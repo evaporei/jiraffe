@@ -13,6 +13,10 @@ struct TicketDetailView: View {
 
     @Environment(ZoomController.self) private var zoomController
 
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
     private var entry: TicketDetailEntry {
         detailStore.entry(for: ticketKey)
     }
@@ -42,17 +46,15 @@ struct TicketDetailView: View {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            ZoomableContainer(scale: zoomController.scale) {
-                ScrollView {
-                    HStack(alignment: .top, spacing: 20) {
-                        mainColumn
-                            .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollView {
+                HStack(alignment: .top, spacing: metrics.pt(20)) {
+                    mainColumn
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                        inspectorColumn
-                            .frame(width: 260)
-                    }
-                    .padding(20)
+                    inspectorColumn
+                        .frame(width: metrics.inspectorColumnWidth)
                 }
+                .padding(metrics.pt(20))
             }
         }
         .navigationTitle(ticketKey)
@@ -111,20 +113,20 @@ struct TicketDetailView: View {
     }
 
     private var mainColumn: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: metrics.pt(18)) {
             // Header
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    IssueTypeIconView(issueTypeName: issueTypeName, size: 14)
+            VStack(alignment: .leading, spacing: metrics.pt(8)) {
+                HStack(spacing: metrics.pt(8)) {
+                    IssueTypeIconView(issueTypeName: issueTypeName, size: 14 * metrics.scale)
 
                     Text(ticketKey)
-                        .font(.system(.callout, design: .monospaced).weight(.semibold))
+                        .font(metrics.mono(12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
 
                     if let parent = entry.detail?.parent {
                         Image(systemName: "chevron.right")
-                            .font(.caption2)
+                            .font(metrics.caption2)
                             .foregroundStyle(.tertiary)
 
                         Button {
@@ -134,19 +136,19 @@ struct TicketDetailView: View {
                                 parent.issueTypeName ?? "Epic"
                             )
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: metrics.pt(4)) {
                                 Image(systemName: "arrow.turn.up.left")
-                                    .font(.caption2)
+                                    .font(metrics.caption2)
                                 Text(parent.key)
-                                    .font(.system(.caption, design: .monospaced).weight(.medium))
+                                    .font(metrics.mono(11, weight: .medium))
                                 if let parentSummary = parent.summary, !parentSummary.isEmpty {
                                     Text(parentSummary)
-                                        .font(.caption)
+                                        .font(metrics.caption)
                                         .lineLimit(1)
                                 }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, metrics.pt(8))
+                            .padding(.vertical, metrics.pt(3))
                             .background(Color.accentColor.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
@@ -155,17 +157,17 @@ struct TicketDetailView: View {
                 }
 
                 Text(summary)
-                    .font(.title2.weight(.semibold))
+                    .font(metrics.title2)
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
             }
 
             if let error = entry.errorMessage {
-                HStack(spacing: 10) {
+                HStack(spacing: metrics.pt(10)) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     Text(error)
-                        .font(.callout)
+                        .font(metrics.callout)
                     Spacer()
                     Button("Retry") {
                         Task {
@@ -175,26 +177,26 @@ struct TicketDetailView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-                .padding(12)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                .padding(metrics.pt(12))
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: metrics.pt(8)))
             }
 
             // Description
             detailCard(title: "Description", systemImage: "text.alignleft") {
                 if entry.isLoading && entry.detail == nil {
-                    HStack(spacing: 8) {
+                    HStack(spacing: metrics.pt(8)) {
                         ProgressView()
                             .controlSize(.small)
                         Text("Loading ticket details…")
-                            .font(.callout)
+                            .font(metrics.callout)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, metrics.pt(8))
                 } else if let blocks = entry.detail?.descriptionBlocks, !blocks.isEmpty {
                     RichBlocksView(blocks: blocks)
                 } else {
                     Text("No description provided.")
-                        .font(.callout)
+                        .font(metrics.callout)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -207,19 +209,19 @@ struct TicketDetailView: View {
                             Button {
                                 onOpenRelatedTicket(subtask.key, subtask.summary, subtask.issueTypeName)
                             } label: {
-                                HStack(spacing: 8) {
-                                    IssueTypeIconView(issueTypeName: subtask.issueTypeName, size: 12)
+                                HStack(spacing: metrics.pt(8)) {
+                                    IssueTypeIconView(issueTypeName: subtask.issueTypeName, size: 12 * metrics.scale)
                                     Text(subtask.key)
-                                        .font(.system(.caption, design: .monospaced).weight(.medium))
+                                        .font(metrics.mono(11, weight: .medium))
                                         .foregroundStyle(.secondary)
                                     Text(subtask.summary)
-                                        .font(.callout)
+                                        .font(metrics.callout)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     Spacer()
                                     StatusBadgeView(status: subtask.status)
                                 }
-                                .padding(.vertical, 7)
+                                .padding(.vertical, metrics.pt(7))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -237,19 +239,19 @@ struct TicketDetailView: View {
                 detailCard(title: "Comments (\(comments.count))", systemImage: "bubble.left.and.bubble.right") {
                     if comments.isEmpty {
                         Text("No comments yet.")
-                            .font(.callout)
+                            .font(metrics.callout)
                             .foregroundStyle(.tertiary)
                     } else {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: metrics.pt(14)) {
                             ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 8) {
-                                        AvatarView(assignee: comment.author, size: 22)
+                                VStack(alignment: .leading, spacing: metrics.pt(8)) {
+                                    HStack(spacing: metrics.pt(8)) {
+                                        AvatarView(assignee: comment.author, size: metrics.pt(22))
                                         Text(comment.author?.displayName ?? "Unknown")
-                                            .font(.callout.weight(.semibold))
+                                            .font(metrics.font(12, weight: .semibold))
                                         if let created = comment.created {
                                             Text(created.formatted(date: .abbreviated, time: .shortened))
-                                                .font(.caption)
+                                                .font(metrics.caption)
                                                 .foregroundStyle(.secondary)
                                         }
                                         Spacer()
@@ -257,11 +259,11 @@ struct TicketDetailView: View {
 
                                     if comment.blocks.isEmpty {
                                         Text("_(Empty comment)_")
-                                            .font(.callout)
+                                            .font(metrics.callout)
                                             .foregroundStyle(.tertiary)
                                     } else {
                                         RichBlocksView(blocks: comment.blocks)
-                                            .padding(.leading, 30)
+                                            .padding(.leading, metrics.pt(30))
                                     }
                                 }
 
@@ -277,9 +279,9 @@ struct TicketDetailView: View {
     }
 
     private var inspectorColumn: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: metrics.pt(14)) {
             detailCard(title: "Details", systemImage: "info.circle") {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: metrics.pt(12)) {
                     if let status {
                         inspectorField("Status") {
                             StatusBadgeView(status: status)
@@ -293,15 +295,15 @@ struct TicketDetailView: View {
                     if let priority = entry.detail?.priorityName {
                         inspectorField("Priority") {
                             Text(priority)
-                                .font(.callout)
+                                .font(metrics.callout)
                         }
                     }
 
                     inspectorField("Assignee") {
-                        HStack(spacing: 7) {
-                            AvatarView(assignee: assignee, size: 20)
+                        HStack(spacing: metrics.pt(7)) {
+                            AvatarView(assignee: assignee, size: metrics.pt(20))
                             Text(assignee?.displayName ?? "Unassigned")
-                                .font(.callout)
+                                .font(metrics.callout)
                                 .foregroundStyle(assignee == nil ? .tertiary : .primary)
                                 .lineLimit(1)
                         }
@@ -309,10 +311,10 @@ struct TicketDetailView: View {
 
                     if let reporter = entry.detail?.reporter {
                         inspectorField("Reporter") {
-                            HStack(spacing: 7) {
-                                AvatarView(assignee: reporter, size: 20)
+                            HStack(spacing: metrics.pt(7)) {
+                                AvatarView(assignee: reporter, size: metrics.pt(20))
                                 Text(reporter.displayName)
-                                    .font(.callout)
+                                    .font(metrics.callout)
                                     .lineLimit(1)
                             }
                         }
@@ -328,7 +330,7 @@ struct TicketDetailView: View {
                         Divider()
                         inspectorField("Created") {
                             Text(created.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption)
+                                .font(metrics.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -336,7 +338,7 @@ struct TicketDetailView: View {
                     if let updated = entry.detail?.updated {
                         inspectorField("Updated") {
                             Text(updated.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption)
+                                .font(metrics.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -350,24 +352,24 @@ struct TicketDetailView: View {
         systemImage: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: metrics.pt(10)) {
+            HStack(spacing: metrics.pt(6)) {
                 Image(systemName: systemImage)
-                    .font(.caption.weight(.semibold))
+                    .font(metrics.font(11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(metrics.font(12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
 
             content()
         }
-        .padding(14)
+        .padding(metrics.pt(14))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
         )
     }
@@ -376,9 +378,9 @@ struct TicketDetailView: View {
         _ label: String,
         @ViewBuilder value: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: metrics.pt(4)) {
             Text(label)
-                .font(.caption.weight(.medium))
+                .font(metrics.font(11, weight: .medium))
                 .foregroundStyle(.secondary)
             value()
         }
@@ -393,15 +395,20 @@ struct TicketDetailView: View {
 
 private struct LabelWrapView: View {
     let labels: [String]
+    @Environment(ZoomController.self) private var zoomController
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: metrics.pt(5)) {
             ForEach(labels, id: \.self) { label in
                 Text(label)
-                    .font(.caption.weight(.medium))
+                    .font(metrics.font(11, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, metrics.pt(7))
+                    .padding(.vertical, metrics.pt(2))
                     .background(Color(nsColor: .quaternaryLabelColor).opacity(0.35), in: Capsule())
             }
         }
@@ -410,9 +417,14 @@ private struct LabelWrapView: View {
 
 private struct RichBlocksView: View {
     let blocks: [RichBlock]
+    @Environment(ZoomController.self) private var zoomController
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: metrics.pt(10)) {
             ForEach(blocks) { block in
                 blockView(block)
             }
@@ -426,105 +438,106 @@ private struct RichBlocksView: View {
         case .heading(_, let level, let markdown):
             markdownText(markdown)
                 .font(headingFont(level: level))
-                .padding(.top, 4)
+                .padding(.top, metrics.pt(4))
 
         case .paragraph(_, let markdown):
             markdownText(markdown)
-                .font(.body)
+                .font(metrics.body)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .bulletList(_, let items):
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: metrics.pt(5)) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .top, spacing: 8) {
+                    HStack(alignment: .top, spacing: metrics.pt(8)) {
                         Text("•")
+                            .font(metrics.body)
                             .foregroundStyle(.secondary)
                         markdownText(item)
-                            .font(.body)
+                            .font(metrics.body)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .padding(.leading, 4)
+            .padding(.leading, metrics.pt(4))
 
         case .orderedList(_, let items):
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: metrics.pt(5)) {
                 ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
-                    HStack(alignment: .top, spacing: 8) {
+                    HStack(alignment: .top, spacing: metrics.pt(8)) {
                         Text("\(idx + 1).")
-                            .font(.body.monospacedDigit())
+                            .font(metrics.body.monospacedDigit())
                             .foregroundStyle(.secondary)
                         markdownText(item)
-                            .font(.body)
+                            .font(metrics.body)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .padding(.leading, 4)
+            .padding(.leading, metrics.pt(4))
 
         case .codeBlock(_, let language, let code):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: metrics.pt(4)) {
                 if let language, !language.isEmpty {
                     Text(language)
-                        .font(.caption2.weight(.semibold))
+                        .font(metrics.font(10, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
                 ScrollView(.horizontal, showsIndicators: true) {
                     Text(code)
-                        .font(.system(.callout, design: .monospaced))
+                        .font(metrics.mono(12))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(10)
+            .padding(metrics.pt(10))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: metrics.pt(6)))
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: metrics.pt(6))
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
             )
 
         case .blockquote(_, let markdown):
-            HStack(spacing: 10) {
+            HStack(spacing: metrics.pt(10)) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(Color.secondary.opacity(0.45))
                     .frame(width: 3)
                 markdownText(markdown)
-                    .font(.body)
+                    .font(metrics.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, metrics.pt(2))
 
         case .panel(_, let panelType, let nested):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: metrics.pt(6)) {
                 ForEach(nested) { inner in
                     AnyView(blockView(inner))
                 }
             }
-            .padding(10)
+            .padding(metrics.pt(10))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(panelTint(panelType).opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            .background(panelTint(panelType).opacity(0.1), in: RoundedRectangle(cornerRadius: metrics.pt(8)))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: metrics.pt(8))
                     .strokeBorder(panelTint(panelType).opacity(0.28), lineWidth: 1)
             )
 
         case .rule:
             Divider()
-                .padding(.vertical, 2)
+                .padding(.vertical, metrics.pt(2))
 
         case .table(_, let rows):
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: metrics.pt(12)) {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                             markdownText(cell)
-                                .font(rowIdx == 0 ? .callout.weight(.semibold) : .callout)
+                                .font(rowIdx == 0 ? metrics.font(12, weight: .semibold) : metrics.callout)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, metrics.pt(8))
+                    .padding(.vertical, metrics.pt(6))
                     .background(rowIdx == 0 ? Color(nsColor: .quaternaryLabelColor).opacity(0.2) : Color.clear)
 
                     if rowIdx < rows.count - 1 {
@@ -532,9 +545,9 @@ private struct RichBlocksView: View {
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: metrics.pt(6)))
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: metrics.pt(6))
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
             )
         }
@@ -554,10 +567,10 @@ private struct RichBlocksView: View {
 
     private func headingFont(level: Int) -> Font {
         switch level {
-        case 1: return .title3.weight(.bold)
-        case 2: return .headline.weight(.bold)
-        case 3: return .headline.weight(.semibold)
-        default: return .subheadline.weight(.semibold)
+        case 1: return metrics.font(17, weight: .bold)
+        case 2: return metrics.font(15, weight: .bold)
+        case 3: return metrics.font(13.5, weight: .semibold)
+        default: return metrics.font(12.5, weight: .semibold)
         }
     }
 
