@@ -355,6 +355,20 @@ public struct JiraClient: Sendable {
         }
     }
 
+    public func addComment(issueKey: String, text: String) async throws -> TicketComment {
+        let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
+        let payload: [String: Any] = [
+            "body": ADFBuilder.documentObject(from: text)
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let responseData = try await sendRawData(
+            method: "POST",
+            path: "/rest/api/3/issue/\(encodedKey)/comment",
+            body: body
+        )
+        return try Self.decodeComment(data: responseData)
+    }
+
     public func searchLabels(query: String) async throws -> [String] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let envelope: AutocompleteSuggestionsDTO = try await get(
@@ -612,6 +626,24 @@ public struct JiraClient: Sendable {
                 hasParent: dto.fields.parent != nil
             )
             return dto.toDomain(dynamicFields: dynamicFields)
+        } catch {
+            throw JiraClientError.decodingError(error.localizedDescription)
+        }
+    }
+
+    static func decodeComment(data: Data) throws -> TicketComment {
+        do {
+            let dto = try JSONDecoder().decode(IssueDetailFieldsDTO.CommentDTO.self, from: data)
+            let blocks = dto.body.map {
+                ADFParser.parseBlocks(from: $0, prefix: "c-\(dto.id)")
+            } ?? []
+            return TicketComment(
+                id: dto.id,
+                author: IssueDetailFieldsDTO.mapUser(dto.author),
+                created: dto.created.flatMap(JiraDateParser.parse),
+                updated: dto.updated.flatMap(JiraDateParser.parse),
+                blocks: blocks
+            )
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
@@ -1340,7 +1372,7 @@ private struct IssueDetailFieldsDTO: Decodable {
         }
     }
 
-    private static func mapUser(_ dto: IssueFieldsDTO.AssigneeDTO?) -> Assignee? {
+    static func mapUser(_ dto: IssueFieldsDTO.AssigneeDTO?) -> Assignee? {
         guard let dto else { return nil }
         let preferredAvatar = dto.avatarUrls?["48x48"]
             ?? dto.avatarUrls?["32x32"]

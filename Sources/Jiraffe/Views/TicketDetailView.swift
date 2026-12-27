@@ -20,6 +20,8 @@ struct TicketDetailView: View {
     @State private var showStatusPopover = false
     @State private var isStatusHovered = false
     @State private var activeEditorFieldID: String?
+    @State private var newCommentText = ""
+    @FocusState private var isCommentEditorFocused: Bool
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -325,46 +327,135 @@ struct TicketDetailView: View {
                 }
             }
 
-            // Comments
-            if let comments = entry.detail?.comments {
-                detailCard(title: "Comments (\(comments.count))", systemImage: "bubble.left.and.bubble.right") {
+            // Comments + New Comment Composer
+            let comments = entry.detail?.comments ?? []
+            detailCard(title: "Comments (\(comments.count))", systemImage: "bubble.left.and.bubble.right") {
+                VStack(alignment: .leading, spacing: metrics.pt(14)) {
                     if comments.isEmpty {
-                        Text("No comments yet.")
-                            .font(metrics.callout)
-                            .foregroundStyle(.tertiary)
+                        if entry.detail != nil {
+                            Text("No comments yet.")
+                                .font(metrics.callout)
+                                .foregroundStyle(.tertiary)
+                        }
                     } else {
-                        VStack(alignment: .leading, spacing: metrics.pt(14)) {
-                            ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
-                                VStack(alignment: .leading, spacing: metrics.pt(8)) {
-                                    HStack(spacing: metrics.pt(8)) {
-                                        AvatarView(assignee: comment.author, size: metrics.pt(22))
-                                        Text(comment.author?.displayName ?? "Unknown")
-                                            .font(metrics.font(12, weight: .semibold))
-                                        if let created = comment.created {
-                                            Text(created.formatted(date: .abbreviated, time: .shortened))
-                                                .font(metrics.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
+                        ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
+                            VStack(alignment: .leading, spacing: metrics.pt(8)) {
+                                HStack(spacing: metrics.pt(8)) {
+                                    AvatarView(assignee: comment.author, size: metrics.pt(22))
+                                    Text(comment.author?.displayName ?? "Unknown")
+                                        .font(metrics.font(12, weight: .semibold))
+                                    if let created = comment.created {
+                                        Text(created.formatted(date: .abbreviated, time: .shortened))
+                                            .font(metrics.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-
-                                    if comment.blocks.isEmpty {
-                                        Text("_(Empty comment)_")
-                                            .font(metrics.callout)
-                                            .foregroundStyle(.tertiary)
-                                    } else {
-                                        RichBlocksView(blocks: comment.blocks)
-                                            .padding(.leading, metrics.pt(30))
-                                    }
+                                    Spacer()
                                 }
 
-                                if index < comments.count - 1 {
-                                    Divider()
+                                if comment.blocks.isEmpty {
+                                    Text("_(Empty comment)_")
+                                        .font(metrics.callout)
+                                        .foregroundStyle(.tertiary)
+                                } else {
+                                    RichBlocksView(blocks: comment.blocks)
+                                        .padding(.leading, metrics.pt(30))
                                 }
+                            }
+
+                            if index < comments.count - 1 {
+                                Divider()
                             }
                         }
                     }
+
+                    Divider()
+
+                    commentComposer
                 }
+            }
+        }
+    }
+
+    private var commentComposer: some View {
+        let canPost = !newCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !entry.isPostingComment
+
+        return VStack(alignment: .leading, spacing: metrics.pt(8)) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $newCommentText)
+                    .font(metrics.body)
+                    .scrollContentBackground(.hidden)
+                    .focused($isCommentEditorFocused)
+                    .padding(metrics.pt(6))
+                    .frame(minHeight: metrics.pt(76), maxHeight: metrics.pt(180))
+
+                if newCommentText.isEmpty {
+                    Text("Add a comment…")
+                        .font(metrics.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, metrics.pt(11))
+                        .padding(.vertical, metrics.pt(7))
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                Color(nsColor: .textBackgroundColor),
+                in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                    .strokeBorder(
+                        isCommentEditorFocused
+                            ? Color.accentColor.opacity(0.85)
+                            : Color(nsColor: .separatorColor).opacity(0.6),
+                        lineWidth: isCommentEditorFocused ? 1.5 : 1
+                    )
+            )
+
+            HStack(spacing: metrics.pt(8)) {
+                Text("Markdown supported · ⌘↩ to post")
+                    .font(metrics.caption2)
+                    .foregroundStyle(.tertiary)
+
+                Spacer()
+
+                if !newCommentText.isEmpty {
+                    Button("Clear") {
+                        newCommentText = ""
+                    }
+                    .buttonStyle(.borderless)
+                    .font(metrics.callout)
+                    .foregroundStyle(.secondary)
+                    .disabled(entry.isPostingComment)
+                }
+
+                Button {
+                    submitComment()
+                } label: {
+                    if entry.isPostingComment {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Posting…")
+                        }
+                    } else {
+                        Text("Comment")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canPost)
+            }
+        }
+    }
+
+    private func submitComment() {
+        let draft = newCommentText
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task {
+            if await detailStore.addComment(key: ticketKey, text: draft) {
+                newCommentText = ""
             }
         }
     }

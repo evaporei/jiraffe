@@ -288,3 +288,191 @@ struct ADFMark: Decodable, Sendable {
     let type: String
     let attrs: Attrs?
 }
+
+public enum ADFBuilder {
+    /// Builds a valid Jira Cloud Atlassian Document Format (ADF v1) dictionary from plain text / lightweight Markdown.
+    public static func documentObject(from rawText: String) -> [String: Any] {
+        let normalized = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let lines = normalized.components(separatedBy: "\n")
+        var contentNodes: [[String: Any]] = []
+        var idx = 0
+
+        while idx < lines.count {
+            let line = lines[idx]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            // Skip blank separator lines
+            if trimmed.isEmpty {
+                idx += 1
+                continue
+            }
+
+            // Fenced code block ```lang
+            if trimmed.hasPrefix("```") {
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                idx += 1
+                var codeLines: [String] = []
+                while idx < lines.count && !lines[idx].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(lines[idx])
+                    idx += 1
+                }
+                if idx < lines.count {
+                    idx += 1 // consume closing ```
+                }
+                var node: [String: Any] = [
+                    "type": "codeBlock",
+                    "content": [
+                        ["type": "text", "text": codeLines.joined(separator: "\n")]
+                    ]
+                ]
+                if !lang.isEmpty {
+                    node["attrs"] = ["language": lang]
+                }
+                contentNodes.append(node)
+                continue
+            }
+
+            // Bullet list (- item or * item)
+            if isBulletLine(trimmed) {
+                var listItems: [[String: Any]] = []
+                while idx < lines.count {
+                    let candidate = lines[idx].trimmingCharacters(in: .whitespaces)
+                    guard isBulletLine(candidate) else { break }
+                    let itemText = String(candidate.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    listItems.append([
+                        "type": "listItem",
+                        "content": [
+                            [
+                                "type": "paragraph",
+                                "content": parseInlineNodes(itemText)
+                            ]
+                        ]
+                    ])
+                    idx += 1
+                }
+                contentNodes.append([
+                    "type": "bulletList",
+                    "content": listItems
+                ])
+                continue
+            }
+
+            // Regular paragraph (group consecutive non-empty, non-fence, non-bullet lines with hardBreak)
+            var paragraphLines: [String] = []
+            while idx < lines.count {
+                let current = lines[idx]
+                let currentTrimmed = current.trimmingCharacters(in: .whitespaces)
+                if currentTrimmed.isEmpty || currentTrimmed.hasPrefix("```") || isBulletLine(currentTrimmed) {
+                    break
+                }
+                paragraphLines.append(current)
+                idx += 1
+            }
+
+            var inlineContent: [[String: Any]] = []
+            for (lineIndex, pLine) in paragraphLines.enumerated() {
+                if lineIndex > 0 {
+                    inlineContent.append(["type": "hardBreak"])
+                }
+                inlineContent.append(contentsOf: parseInlineNodes(pLine))
+            }
+            if !inlineContent.isEmpty {
+                contentNodes.append([
+                    "type": "paragraph",
+                    "content": inlineContent
+                ])
+            }
+        }
+
+        if contentNodes.isEmpty {
+            contentNodes.append([
+                "type": "paragraph",
+                "content": [["type": "text", "text": normalized]]
+            ])
+        }
+
+        return [
+            "type": "doc",
+            "version": 1,
+            "content": contentNodes
+        ]
+    }
+
+    private static func isBulletLine(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ")
+    }
+
+    private static func parseInlineNodes(_ text: String) -> [[String: Any]] {
+        // Tokenize inline code `...`, bold **...**, markdown links [label](url), and bare https:// URLs.
+        let pattern = #"(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^\s)]+\)|https?://[^\s)]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return [["type": "text", "text": text]]
+        }
+
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        guard !matches.isEmpty else {
+            return [["type": "text", "text": text]]
+        }
+
+        var nodes: [[String: Any]] = []
+        var cursor = 0
+
+        for match in matches {
+            if match.range.location > cursor {
+                let plain = nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                if !plain.isEmpty {
+                    nodes.append(["type": "text", "text": plain])
+                }
+            }
+
+            let token = nsText.substring(with: match.range)
+            if token.hasPrefix("`"), token.hasSuffix("`"), token.count >= 2 {
+                let inner = String(token.dropFirst().dropLast())
+                nodes.append([
+                    "type": "text",
+                    "text": inner,
+                    "marks": [["type": "code"]]
+                ])
+            } else if token.hasPrefix("**"), token.hasSuffix("**"), token.count >= 4 {
+                let inner = String(token.dropFirst(2).dropLast(2))
+                nodes.append([
+                    "type": "text",
+                    "text": inner,
+                    "marks": [["type": "strong"]]
+                ])
+            } else if token.hasPrefix("["), let mid = token.range(of: "]("), token.hasSuffix(")") {
+                let label = String(token[token.index(after: token.startIndex)..<mid.lowerBound])
+                let url = String(token[mid.upperBound..<token.index(before: token.endIndex)])
+                nodes.append([
+                    "type": "text",
+                    "text": label.isEmpty ? url : label,
+                    "marks": [["type": "link", "attrs": ["href": url]]]
+                ])
+            } else if token.hasPrefix("http://") || token.hasPrefix("https://") {
+                nodes.append([
+                    "type": "text",
+                    "text": token,
+                    "marks": [["type": "link", "attrs": ["href": token]]]
+                ])
+            } else {
+                nodes.append(["type": "text", "text": token])
+            }
+
+            cursor = match.range.location + match.range.length
+        }
+
+        if cursor < nsText.length {
+            let tail = nsText.substring(from: cursor)
+            if !tail.isEmpty {
+                nodes.append(["type": "text", "text": tail])
+            }
+        }
+
+        return nodes.isEmpty ? [["type": "text", "text": text]] : nodes
+    }
+}

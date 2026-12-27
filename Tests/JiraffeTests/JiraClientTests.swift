@@ -274,4 +274,39 @@ struct JiraClientTests {
         let labels = try await client.searchLabels(query: "qa-not")
         #expect(labels == ["qa-not-sprint-work", "qa-not-testable"])
     }
+
+    @Test("Posts a new ADF comment and decodes the created TicketComment")
+    func postsNewComment() async throws {
+        let transport = MockHTTPTransport { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/rest/api/3/issue/DEMO-10567/comment")
+            let bodyObj = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+            let adf = bodyObj?["body"] as? [String: Any]
+            #expect(adf?["type"] as? String == "doc")
+            #expect(adf?["version"] as? Int == 1)
+
+            let responseJSON = """
+            {
+              "id": "99001",
+              "author": { "accountId": "u1", "displayName": "Alice Rivera" },
+              "created": "2026-12-27T15:20:00.000-0300",
+              "body": {
+                "type": "doc",
+                "version": 1,
+                "content": [
+                  { "type": "paragraph", "content": [{ "type": "text", "text": "Ship it!" }] }
+                ]
+              }
+            }
+            """
+            return (Data(responseJSON.utf8), 201)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let comment = try await client.addComment(issueKey: "DEMO-10567", text: "Ship it!")
+        #expect(comment.id == "99001")
+        #expect(comment.author?.displayName == "Alice Rivera")
+        #expect(comment.created != nil)
+        #expect(comment.blocks.count == 1)
+    }
 }

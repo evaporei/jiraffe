@@ -8,6 +8,7 @@ public final class TicketDetailEntry {
     public var preview: Ticket?
     public var detail: TicketDetail?
     public var isLoading = false
+    public var isPostingComment = false
     public var updatingFieldIDs: Set<String> = []
     public var errorMessage: String?
 
@@ -212,6 +213,51 @@ public final class TicketDetailStore {
                 try await client.updateIssueLabels(key: key, labels: cleaned)
             }
         )
+    }
+
+    @discardableResult
+    public func addComment(key: String, text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let item = entry(for: key)
+        item.isPostingComment = true
+        item.errorMessage = nil
+        defer { item.isPostingComment = false }
+
+        do {
+            let config = try credentialProvider.resolve()
+            let client = clientFactory(config)
+            let createdComment = try await client.addComment(issueKey: key, text: trimmed)
+            if let existingDetail = item.detail {
+                var updatedComments = existingDetail.comments
+                updatedComments.append(createdComment)
+                item.detail = TicketDetail(
+                    id: existingDetail.id,
+                    key: existingDetail.key,
+                    summary: existingDetail.summary,
+                    issueTypeName: existingDetail.issueTypeName,
+                    status: existingDetail.status,
+                    priorityName: existingDetail.priorityName,
+                    storyPoints: existingDetail.storyPoints,
+                    assignee: existingDetail.assignee,
+                    reporter: existingDetail.reporter,
+                    labels: existingDetail.labels,
+                    created: existingDetail.created,
+                    updated: createdComment.created ?? Date(),
+                    parent: existingDetail.parent,
+                    subtasks: existingDetail.subtasks,
+                    descriptionBlocks: existingDetail.descriptionBlocks,
+                    comments: updatedComments,
+                    dynamicFields: existingDetail.dynamicFields
+                )
+                persistCache()
+            }
+            return true
+        } catch {
+            item.errorMessage = "Couldn't post comment on \(key): \(error.localizedDescription)"
+            return false
+        }
     }
 
     @discardableResult

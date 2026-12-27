@@ -285,4 +285,50 @@ struct TicketDetailTests {
         #expect(JiraClient.jsonValue(for: .number(3.5)) as? Double == 3.5)
         #expect(JiraClient.jsonValue(for: .text("https://docs.example.com")) as? String == "https://docs.example.com")
     }
+
+    @Test("Builds valid Jira ADF document from Markdown comments with paragraphs, lists, code, and links")
+    func buildsADFCommentDocument() throws {
+        let text = """
+        Tested with **staging** using `fallback_lang` and [docs](https://example.com).
+        Second line in same paragraph.
+
+        - Checked `en-US`
+        - Checked `fr-CA`
+
+        ```rust
+        let ok = true;
+        ```
+        """
+
+        let doc = ADFBuilder.documentObject(from: text)
+        #expect(doc["type"] as? String == "doc")
+        #expect(doc["version"] as? Int == 1)
+
+        // Round-trip through ADFParser to verify clean structural output
+        let data = try JSONSerialization.data(withJSONObject: doc)
+        let blocks = ADFParser.parseDocument(from: data)
+        #expect(blocks.count == 3)
+
+        if case .paragraph(_, let md) = blocks[0] {
+            #expect(md.contains("**staging**"))
+            #expect(md.contains("`fallback_lang`"))
+            #expect(md.contains("[docs](https://example.com)"))
+            #expect(md.contains("\nSecond line in same paragraph."))
+        } else {
+            Issue.record("Expected paragraph at index 0")
+        }
+
+        if case .bulletList(_, let items) = blocks[1] {
+            #expect(items == ["Checked `en-US`", "Checked `fr-CA`"])
+        } else {
+            Issue.record("Expected bulletList at index 1")
+        }
+
+        if case .codeBlock(_, let lang, let code) = blocks[2] {
+            #expect(lang == "rust")
+            #expect(code == "let ok = true;")
+        } else {
+            Issue.record("Expected codeBlock at index 2")
+        }
+    }
 }
