@@ -56,6 +56,42 @@ public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
     }
 }
 
+public enum DynamicFieldValue: Sendable, Equatable, Codable {
+    case text(String)
+    case tags([String])
+    case date(String)
+    case user(Assignee)
+    case richText([RichBlock])
+
+    public var isRichText: Bool {
+        if case .richText = self { return true }
+        return false
+    }
+}
+
+public struct DynamicIssueField: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let name: String
+    public let value: DynamicFieldValue?
+    public let isRichTextField: Bool
+
+    public init(
+        id: String,
+        name: String,
+        value: DynamicFieldValue?,
+        isRichTextField: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.value = value
+        self.isRichTextField = isRichTextField
+    }
+
+    public var hasValue: Bool {
+        value != nil
+    }
+}
+
 public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let key: String
@@ -73,6 +109,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let subtasks: [LinkedSubtask]
     public let descriptionBlocks: [RichBlock]
     public let comments: [TicketComment]
+    public let dynamicFields: [DynamicIssueField]
 
     public init(
         id: String,
@@ -90,7 +127,8 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         parent: ParentReference? = nil,
         subtasks: [LinkedSubtask] = [],
         descriptionBlocks: [RichBlock] = [],
-        comments: [TicketComment] = []
+        comments: [TicketComment] = [],
+        dynamicFields: [DynamicIssueField] = []
     ) {
         self.id = id
         self.key = key
@@ -108,10 +146,58 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.subtasks = subtasks
         self.descriptionBlocks = descriptionBlocks
         self.comments = comments
+        self.dynamicFields = dynamicFields
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, key, summary, issueTypeName, status, priorityName, storyPoints
+        case assignee, reporter, labels, created, updated, parent, subtasks
+        case descriptionBlocks, comments, dynamicFields
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.key = try c.decode(String.self, forKey: .key)
+        self.summary = try c.decode(String.self, forKey: .summary)
+        self.issueTypeName = try c.decode(String.self, forKey: .issueTypeName)
+        self.status = try c.decode(TicketStatus.self, forKey: .status)
+        self.priorityName = try c.decodeIfPresent(String.self, forKey: .priorityName)
+        self.storyPoints = try c.decodeIfPresent(Double.self, forKey: .storyPoints)
+        self.assignee = try c.decodeIfPresent(Assignee.self, forKey: .assignee)
+        self.reporter = try c.decodeIfPresent(Assignee.self, forKey: .reporter)
+        self.labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+        self.created = try c.decodeIfPresent(Date.self, forKey: .created)
+        self.updated = try c.decodeIfPresent(Date.self, forKey: .updated)
+        self.parent = try c.decodeIfPresent(ParentReference.self, forKey: .parent)
+        self.subtasks = try c.decodeIfPresent([LinkedSubtask].self, forKey: .subtasks) ?? []
+        self.descriptionBlocks = try c.decodeIfPresent([RichBlock].self, forKey: .descriptionBlocks) ?? []
+        self.comments = try c.decodeIfPresent([TicketComment].self, forKey: .comments) ?? []
+        self.dynamicFields = try c.decodeIfPresent([DynamicIssueField].self, forKey: .dynamicFields) ?? []
     }
 
     public var formattedStoryPoints: String? {
         guard let storyPoints else { return nil }
         return StoryPointsFormatter.format(storyPoints)
+    }
+
+    public var populatedRichTextFields: [DynamicIssueField] {
+        dynamicFields.filter { field in
+            if case .richText(let blocks) = field.value {
+                return !blocks.isEmpty
+            }
+            return false
+        }
+    }
+
+    public var populatedInspectorFields: [DynamicIssueField] {
+        dynamicFields.filter { field in
+            guard let val = field.value else { return false }
+            return !val.isRichText
+        }
+    }
+
+    public var emptyDynamicFields: [DynamicIssueField] {
+        dynamicFields.filter { !$0.hasValue }
     }
 }

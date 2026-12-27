@@ -135,27 +135,10 @@ public struct JiraClient: Sendable {
             resolvedEstimationField = await fetchEstimationFieldId()
         }
 
-        let fields = [
-            "summary",
-            "description",
-            "status",
-            "issuetype",
-            "priority",
-            "assignee",
-            "reporter",
-            "labels",
-            "created",
-            "updated",
-            "parent",
-            "subtasks",
-            "comment",
-            resolvedEstimationField
-        ].joined(separator: ",")
-
         let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
         let data = try await getRawData(
             path: "/rest/api/3/issue/\(encodedKey)",
-            queryItems: [URLQueryItem(name: "fields", value: fields)]
+            queryItems: [URLQueryItem(name: "expand", value: "editmeta")]
         )
         return try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
     }
@@ -509,10 +492,237 @@ public struct JiraClient: Sendable {
         decoder.userInfo[estimationFieldCodingKey] = estimationFieldId
         do {
             let dto = try decoder.decode(IssueDetailDTO.self, from: data)
-            return dto.toDomain()
+            let dynamicFields = Self.extractDynamicFields(
+                from: data,
+                estimationFieldId: estimationFieldId,
+                hasParent: dto.fields.parent != nil
+            )
+            return dto.toDomain(dynamicFields: dynamicFields)
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
+    }
+
+    private static let builtInHandledFieldKeys: Set<String> = [
+        "summary",
+        "description",
+        "status",
+        "issuetype",
+        "priority",
+        "assignee",
+        "reporter",
+        "labels",
+        "created",
+        "updated",
+        "parent",
+        "subtasks",
+        "comment",
+        "attachment",
+        "issuelinks",
+        "watches",
+        "votes",
+        "worklog",
+        "project"
+    ]
+
+    private static func extractDynamicFields(
+        from data: Data,
+        estimationFieldId: String,
+        hasParent: Bool
+    ) -> [DynamicIssueField] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let editmeta = root["editmeta"] as? [String: Any],
+              let metaFields = editmeta["fields"] as? [String: Any],
+              let rawValues = root["fields"] as? [String: Any]
+        else {
+            return []
+        }
+
+        var excluded = builtInHandledFieldKeys
+        excluded.insert(estimationFieldId)
+
+        var collected: [DynamicIssueField] = []
+        for (fieldId, metaAny) in metaFields {
+            guard !excluded.contains(fieldId),
+                  let meta = metaAny as? [String: Any],
+                  let displayName = meta["name"] as? String,
+                  !displayName.isEmpty
+            else {
+                continue
+            }
+
+            let schema = meta["schema"] as? [String: Any]
+            let schemaType = schema?["type"] as? String ?? ""
+            let schemaCustom = schema?["custom"] as? String ?? ""
+
+            // Avoid duplicating Epic Link when Parent is already rendered in the header.
+            if hasParent && schemaCustom.hasSuffix("gh-epic-link") {
+                continue
+            }
+
+            let isRichTextField = schemaCustom.hasSuffix("textarea")
+            let rawValue = rawValues[fieldId]
+            let parsedValue = parseDynamicFieldValue(
+                rawValue: rawValue,
+                fieldId: fieldId,
+                schemaType: schemaType,
+                schemaCustom: schemaCustom
+            )
+
+            collected.append(
+                DynamicIssueField(
+                    id: fieldId,
+                    name: displayName,
+                    value: parsedValue,
+                    isRichTextField: isRichTextField || (parsedValue?.isRichText == true)
+                )
+            )
+        }
+
+        return collected.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    private static func parseDynamicFieldValue(
+        rawValue: Any?,
+        fieldId: String,
+        schemaType: String,
+        schemaCustom: String
+    ) -> DynamicFieldValue? {
+        guard let rawValue, !(rawValue is NSNull) else { return nil }
+
+        // 1. Strings (plain text, dates, URLs)
+        if let str = rawValue as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if schemaType == "date" {
+                return .date(trimmed)
+            }
+            return .text(trimmed)
+        }
+
+        // 2. Numbers (NSNumber — exclude booleans first)
+        if let num = rawValue as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return .text(num.boolValue ? "Yes" : "No")
+            }
+            return .text(StoryPointsFormatter.format(num.doubleValue))
+        }
+
+        // 3. Dictionaries (ADF doc, User, Option / Cascading Select, TimeTracking, etc.)
+        if let dict = rawValue as? [String: Any] {
+            // Atlassian Document Format (ADF)
+            if (dict["type"] as? String) == "doc",
+               let adfData = try? JSONSerialization.data(withJSONObject: dict)
+            {
+                let blocks = ADFParser.parseDocument(from: adfData)
+                return blocks.isEmpty ? nil : .richText(blocks)
+            }
+
+            // User picker
+            if schemaType == "user" || dict["accountId"] != nil,
+               let displayName = dict["displayName"] as? String, !displayName.isEmpty
+            {
+                let avatars = dict["avatarUrls"] as? [String: String]
+                let avatarURL = (avatars?["48x48"] ?? avatars?["32x32"] ?? avatars?["24x24"] ?? avatars?.values.first)
+                    .flatMap(URL.init(string:))
+                return .user(
+                    Assignee(
+                        accountId: dict["accountId"] as? String,
+                        displayName: displayName,
+                        avatarURL: avatarURL
+                    )
+                )
+            }
+
+            // Time tracking
+            if schemaType == "timetracking" {
+                var parts: [String] = []
+                if let spent = dict["timeSpent"] as? String, !spent.isEmpty {
+                    parts.append("Logged \(spent)")
+                }
+                if let remaining = dict["remainingEstimate"] as? String, !remaining.isEmpty {
+                    parts.append("Remaining \(remaining)")
+                }
+                if parts.isEmpty, let original = dict["originalEstimate"] as? String, !original.isEmpty {
+                    parts.append("Est. \(original)")
+                }
+                return parts.isEmpty ? nil : .text(parts.joined(separator: " · "))
+            }
+
+            // Cascading select (`option-with-child`) or standard option / object
+            if let valueStr = dict["value"] as? String, !valueStr.isEmpty {
+                if let child = dict["child"] as? [String: Any],
+                   let childVal = child["value"] as? String, !childVal.isEmpty
+                {
+                    return .text("\(valueStr) › \(childVal)")
+                }
+                return .text(valueStr)
+            }
+
+            if let nameStr = dict["name"] as? String, !nameStr.isEmpty {
+                return .text(nameStr)
+            }
+
+            if let keyStr = dict["key"] as? String, !keyStr.isEmpty {
+                return .text(keyStr)
+            }
+
+            return nil
+        }
+
+        // 4. Arrays (Sprints, Components, Fix versions, Multiselect options, Checkboxes, Strings)
+        if let arr = rawValue as? [Any] {
+            guard !arr.isEmpty else { return nil }
+
+            // Special handling for Jira Sprints (`gh-sprint`): show active/future sprint first cleanly
+            if schemaCustom.hasSuffix("gh-sprint") {
+                let sprintDicts = arr.compactMap { $0 as? [String: Any] }
+                let sorted = sprintDicts.sorted { lhs, rhs in
+                    let lState = (lhs["state"] as? String)?.lowercased() ?? ""
+                    let rState = (rhs["state"] as? String)?.lowercased() ?? ""
+                    let rank: (String) -> Int = { s in
+                        switch s {
+                        case "active": return 0
+                        case "future": return 1
+                        default: return 2
+                        }
+                    }
+                    if rank(lState) != rank(rState) {
+                        return rank(lState) < rank(rState)
+                    }
+                    return (lhs["id"] as? Int ?? 0) > (rhs["id"] as? Int ?? 0)
+                }
+                let names = sorted.compactMap { dict -> String? in
+                    guard let name = dict["name"] as? String, !name.isEmpty else { return nil }
+                    return name
+                }
+                if names.isEmpty { return nil }
+                return names.count == 1 ? .text(names[0]) : .tags(names)
+            }
+
+            var items: [String] = []
+            for element in arr {
+                if let s = element as? String, !s.isEmpty {
+                    items.append(s)
+                } else if let d = element as? [String: Any] {
+                    if let v = d["value"] as? String, !v.isEmpty {
+                        items.append(v)
+                    } else if let n = d["name"] as? String, !n.isEmpty {
+                        items.append(n)
+                    } else if let dn = d["displayName"] as? String, !dn.isEmpty {
+                        items.append(dn)
+                    } else if let k = d["key"] as? String, !k.isEmpty {
+                        items.append(k)
+                    }
+                }
+            }
+            guard !items.isEmpty else { return nil }
+            return .tags(items)
+        }
+
+        return nil
     }
 }
 
@@ -712,7 +922,7 @@ private struct IssueDetailDTO: Decodable {
     let key: String
     let fields: IssueDetailFieldsDTO
 
-    func toDomain() -> TicketDetail {
+    func toDomain(dynamicFields: [DynamicIssueField] = []) -> TicketDetail {
         TicketDetail(
             id: id,
             key: key,
@@ -729,7 +939,8 @@ private struct IssueDetailDTO: Decodable {
             parent: fields.parent,
             subtasks: fields.subtasks,
             descriptionBlocks: fields.descriptionBlocks,
-            comments: fields.comments
+            comments: fields.comments,
+            dynamicFields: dynamicFields
         )
     }
 }

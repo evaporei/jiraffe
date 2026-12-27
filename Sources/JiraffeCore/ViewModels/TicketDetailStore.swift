@@ -134,7 +134,8 @@ public final class TicketDetailStore {
                 parent: detail.parent,
                 subtasks: detail.subtasks,
                 descriptionBlocks: detail.descriptionBlocks,
-                comments: detail.comments
+                comments: detail.comments,
+                dynamicFields: detail.dynamicFields
             )
         }
         persistCache()

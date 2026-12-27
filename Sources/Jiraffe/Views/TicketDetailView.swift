@@ -12,6 +12,7 @@ struct TicketDetailView: View {
     let onCloseTab: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
+    @State private var showEmptyFields = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -201,6 +202,17 @@ struct TicketDetailView: View {
                 }
             }
 
+            // Dynamic rich-text custom fields (e.g., Background Information, Implementation Details)
+            if let richFields = entry.detail?.populatedRichTextFields, !richFields.isEmpty {
+                ForEach(richFields) { field in
+                    if case .richText(let blocks) = field.value {
+                        detailCard(title: field.name, systemImage: "doc.plaintext") {
+                            RichBlocksView(blocks: blocks)
+                        }
+                    }
+                }
+            }
+
             // Subtasks
             if let subtasks = entry.detail?.subtasks, !subtasks.isEmpty {
                 detailCard(title: "Subtasks (\(subtasks.count))", systemImage: "checklist") {
@@ -329,6 +341,16 @@ struct TicketDetailView: View {
                         }
                     }
 
+                    // Dynamic populated fields discovered from Jira editmeta
+                    if let dynamicFields = entry.detail?.populatedInspectorFields, !dynamicFields.isEmpty {
+                        Divider()
+                        ForEach(dynamicFields) { field in
+                            inspectorField(field.name) {
+                                dynamicFieldValueView(field.value)
+                            }
+                        }
+                    }
+
                     if let created = entry.detail?.created {
                         Divider()
                         inspectorField("Created") {
@@ -345,9 +367,72 @@ struct TicketDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+
+                    if let emptyFields = entry.detail?.emptyDynamicFields, !emptyFields.isEmpty {
+                        Divider()
+                        DisclosureGroup(
+                            isExpanded: $showEmptyFields,
+                            content: {
+                                VStack(alignment: .leading, spacing: metrics.pt(10)) {
+                                    ForEach(emptyFields) { field in
+                                        inspectorField(field.name) {
+                                            Text("None")
+                                                .font(metrics.callout)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                }
+                                .padding(.top, metrics.pt(8))
+                            },
+                            label: {
+                                Text("Empty fields (\(emptyFields.count))")
+                                    .font(metrics.font(11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func dynamicFieldValueView(_ value: DynamicFieldValue?) -> some View {
+        switch value {
+        case .text(let str):
+            Text(str)
+                .font(metrics.callout)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+        case .tags(let tags):
+            LabelWrapView(labels: tags)
+        case .date(let isoDate):
+            Text(Self.formatISODate(isoDate))
+                .font(metrics.callout)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+        case .user(let person):
+            HStack(spacing: metrics.pt(7)) {
+                AvatarView(assignee: person, size: metrics.pt(20))
+                Text(person.displayName)
+                    .font(metrics.callout)
+                    .lineLimit(1)
+            }
+        case .richText, nil:
+            Text("None")
+                .font(metrics.callout)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private static func formatISODate(_ isoDate: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        if let date = parser.date(from: isoDate) {
+            return date.formatted(date: .abbreviated, time: .omitted)
+        }
+        return isoDate
     }
 
     private func detailCard<Content: View>(
@@ -399,6 +484,7 @@ struct TicketDetailView: View {
 private struct LabelWrapView: View {
     let labels: [String]
     @Environment(ZoomController.self) private var zoomController
+    @State private var showEmptyFields = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -421,6 +507,7 @@ private struct LabelWrapView: View {
 private struct RichBlocksView: View {
     let blocks: [RichBlock]
     @Environment(ZoomController.self) private var zoomController
+    @State private var showEmptyFields = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics

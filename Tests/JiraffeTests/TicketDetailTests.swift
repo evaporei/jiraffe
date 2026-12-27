@@ -187,4 +187,69 @@ struct TicketDetailTests {
         #expect(detail.comments[0].author?.displayName == "Alice Rivera")
         #expect(detail.comments[0].created != nil)
     }
+
+    @Test("Dynamically extracts custom screen fields from editmeta without hardcoding")
+    func extractsDynamicEditMetaFields() throws {
+        let json = """
+        {
+          "id": "555",
+          "key": "DEMO-10567",
+          "editmeta": {
+            "fields": {
+              "summary": { "name": "Summary", "schema": { "type": "string" } },
+              "duedate": { "name": "Due date", "schema": { "type": "date" } },
+              "customfield_14390": { "name": "Technical Team", "schema": { "type": "option", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select" } },
+              "customfield_17172": { "name": "PI Number", "schema": { "type": "option", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select" } },
+              "customfield_10693": { "name": "Sprint", "schema": { "type": "array", "items": "json", "custom": "com.pyxis.greenhopper.jira:gh-sprint" } },
+              "customfield_17139": { "name": "Strategic Workstream", "schema": { "type": "option", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select" } },
+              "customfield_17405": { "name": "QA Assignee", "schema": { "type": "user", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:userpicker" } },
+              "customfield_18855": { "name": "Work Category", "schema": { "type": "option-with-child", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect" } },
+              "customfield_12797": { "name": "Background Information", "schema": { "type": "string", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textarea" } },
+              "customfield_16360": { "name": "Actual End Date", "schema": { "type": "date", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:datepicker" } }
+            }
+          },
+          "fields": {
+            "summary": "Localized Reviews",
+            "issuetype": { "name": "Story", "subtask": false },
+            "status": { "name": "Done", "statusCategory": { "key": "done" } },
+            "duedate": "2026-12-23",
+            "customfield_14390": { "value": "Platform Core" },
+            "customfield_17172": { "value": "26.5" },
+            "customfield_10693": [{ "id": 8321, "name": "Sprint 26.5.4", "state": "active" }],
+            "customfield_17139": { "value": "Partner Connectivity" },
+            "customfield_17405": { "accountId": "qa-1", "displayName": "Bob Chen" },
+            "customfield_18855": { "value": "Product", "child": { "value": "Feature" } },
+            "customfield_12797": {
+              "type": "doc",
+              "version": 1,
+              "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Extra context" }] }]
+            },
+            "customfield_16360": null
+          }
+        }
+        """
+
+        let detail = try JiraClient.decodeTicketDetail(
+            data: Data(json.utf8),
+            estimationFieldId: "customfield_10033"
+        )
+
+        let byName = Dictionary(uniqueKeysWithValues: detail.dynamicFields.map { ($0.name, $0) })
+        #expect(byName["Summary"] == nil) // handled in dedicated header
+        #expect(byName["Due date"]?.value == .date("2026-12-23"))
+        #expect(byName["Technical Team"]?.value == .text("Platform Core"))
+        #expect(byName["PI Number"]?.value == .text("26.5"))
+        #expect(byName["Sprint"]?.value == .text("Sprint 26.5.4"))
+        #expect(byName["Strategic Workstream"]?.value == .text("Partner Connectivity"))
+        #expect(byName["Work Category"]?.value == .text("Product › Feature"))
+        if case .user(let qa) = byName["QA Assignee"]?.value {
+            #expect(qa.displayName == "Bob Chen")
+        } else {
+            Issue.record("Expected QA Assignee to decode as user")
+        }
+
+        #expect(detail.populatedRichTextFields.map(\.name) == ["Background Information"])
+        #expect(detail.emptyDynamicFields.map(\.name) == ["Actual End Date"])
+        #expect(detail.populatedInspectorFields.count == 7)
+    }
 }
