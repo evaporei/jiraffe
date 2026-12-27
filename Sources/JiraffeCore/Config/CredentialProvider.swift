@@ -42,13 +42,15 @@ public struct SystemKeychainTokenStore: KeychainTokenStore {
         ]
 
         let attributes: [String: Any] = [
-            kSecValueData as String: data
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
 
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecItemNotFound {
             var newItem = query
             newItem[kSecValueData as String] = data
+            newItem[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             let addStatus = SecItemAdd(newItem as CFDictionary, nil)
             guard addStatus == errSecSuccess else {
                 throw JiraClientError.keychainError(addStatus)
@@ -132,16 +134,24 @@ public struct CredentialProvider: Sendable {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         appendUnique(cwd.appendingPathComponent(".env"))
 
-        // 2. Walk up from the executable / .app bundle (e.g., `build/Jiraffe.app` -> repo root `.env`)
-        var dir = Bundle.main.bundleURL.standardizedFileURL
-        if !dir.hasDirectoryPath {
-            dir = dir.deletingLastPathComponent()
-        }
-        for _ in 0..<5 {
-            appendUnique(dir.appendingPathComponent(".env"))
-            let parent = dir.deletingLastPathComponent()
-            if parent.path == dir.path { break }
-            dir = parent
+        // 2. When running from a local dev build (`build/Jiraffe.app` or `.build/...`),
+        // walk up to the repo root to find `.env` without picking up unrelated `.env` files elsewhere.
+        let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+        if bundleURL.path.contains("/build/") || bundleURL.path.contains("/.build/") {
+            var dir = bundleURL
+            if !dir.hasDirectoryPath {
+                dir = dir.deletingLastPathComponent()
+            }
+            for _ in 0..<5 {
+                let parent = dir.deletingLastPathComponent()
+                appendUnique(dir.appendingPathComponent(".env"))
+                if parent.path == dir.path { break }
+                dir = parent
+                if FileManager.default.fileExists(atPath: dir.appendingPathComponent("Package.swift").path) {
+                    appendUnique(dir.appendingPathComponent(".env"))
+                    break
+                }
+            }
         }
 
         // 3. Per-user config fallback if Jiraffe.app is moved to /Applications
@@ -205,8 +215,10 @@ public struct CredentialProvider: Sendable {
         let settings = loadSettings()
 
         let baseURLString = nonEmpty(environment["JIRA_BASE_URL"]) ?? settings.baseURLString
-        guard let baseURL = URL(string: baseURLString), baseURL.scheme != nil, baseURL.host != nil else {
-            throw JiraClientError.invalidConfiguration("Invalid Jira base URL: \(baseURLString)")
+        guard let baseURL = URL(string: baseURLString), JiraConfig.isSecureBaseURL(baseURL) else {
+            throw JiraClientError.invalidConfiguration(
+                "Invalid Jira base URL (must use https://): \(baseURLString)"
+            )
         }
 
         let email = nonEmpty(environment["JIRA_EMAIL"]) ?? settings.email
@@ -240,7 +252,17 @@ public struct CredentialProvider: Sendable {
             let parsed = Self.parseDotEnv(content)
             if let token = nonEmpty(parsed["ATTLASIAN_API_KEY"]) ?? nonEmpty(parsed["JIRA_API_TOKEN"]) {
                 let resolvedEmail = nonEmpty(parsed["JIRA_EMAIL"]) ?? email
-                let resolvedBaseURL = nonEmpty(parsed["JIRA_BASE_URL"]).flatMap(URL.init(string:)) ?? baseURL
+                let resolvedBaseURL: URL
+                if let envURLStr = nonEmpty(parsed["JIRA_BASE_URL"]) {
+                    guard let parsedURL = URL(string: envURLStr), JiraConfig.isSecureBaseURL(parsedURL) else {
+                        throw JiraClientError.invalidConfiguration(
+                            "Invalid JIRA_BASE_URL in .env (must use https://): \(envURLStr)"
+                        )
+                    }
+                    resolvedBaseURL = parsedURL
+                } else {
+                    resolvedBaseURL = baseURL
+                }
                 let resolvedBoardId = parsed["JIRA_BOARD_ID"].flatMap(Int.init) ?? boardId
                 return JiraConfig(
                     baseURL: resolvedBaseURL,

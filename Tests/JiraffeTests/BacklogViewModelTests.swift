@@ -25,6 +25,46 @@ struct BacklogViewModelTests {
         #expect(parsed["JIRA_EMAIL"] == "alice@example.com")
     }
 
+    @Test("Rejects non-HTTPS Jira base URLs and unsafe external URL schemes")
+    func enforcesSecureURLs() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let dotEnv = tmpDir.appendingPathComponent(".env")
+        try "ATTLASIAN_API_KEY=from-dotenv\nJIRA_BASE_URL=http://insecure.example.com\n".write(
+            to: dotEnv,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: dotEnv,
+            keychain: InMemoryKeychainStore(token: nil),
+            defaultsSuiteName: "jiraffe.https.test.\(UUID().uuidString)"
+        )
+        #expect(throws: JiraClientError.self) {
+            _ = try provider.resolve(environment: [:])
+        }
+        #expect(throws: JiraClientError.self) {
+            _ = try provider.resolve(environment: [
+                "JIRA_BASE_URL": "http://insecure.example.com",
+                "ATTLASIAN_API_KEY": "tok"
+            ])
+        }
+
+        #expect(JiraConfig.isSecureBaseURL(URL(string: "https://your-domain.atlassian.net")!))
+        #expect(!JiraConfig.isSecureBaseURL(URL(string: "http://your-domain.atlassian.net")!))
+        #expect(!JiraConfig.isSecureBaseURL(URL(string: "file:///etc/passwd")!))
+
+        #expect(JiraConfig.isAllowedExternalURL(URL(string: "https://github.com/acme/demo-service/pull/1")!))
+        #expect(JiraConfig.isAllowedExternalURL(URL(string: "http://example.com")!))
+        #expect(!JiraConfig.isAllowedExternalURL(URL(string: "file:///Applications/Calculator.app")!))
+        #expect(!JiraConfig.isAllowedExternalURL(URL(string: "ssh://attacker.example")!))
+        #expect(!JiraConfig.isAllowedExternalURL(URL(string: "mailto:alice@example.com")!, allowMailto: false))
+        #expect(JiraConfig.isAllowedExternalURL(URL(string: "mailto:alice@example.com")!, allowMailto: true))
+    }
+
     @Test("Resolves credentials in priority order: environment > keychain > local .env")
     func resolvesCredentialPriority() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

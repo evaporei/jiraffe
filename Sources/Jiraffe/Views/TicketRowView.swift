@@ -419,7 +419,7 @@ struct TicketRowView: View {
     }
 
     private func openInJira() {
-        guard let browseURL else { return }
+        guard let browseURL, JiraConfig.isAllowedExternalURL(browseURL) else { return }
         NSWorkspace.shared.open(browseURL)
     }
 

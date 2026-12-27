@@ -100,8 +100,8 @@ struct SettingsView: View {
     private func save() {
         errorMessage = nil
         let trimmedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsedURL = URL(string: trimmedURL), parsedURL.scheme != nil, parsedURL.host != nil else {
-            errorMessage = "Please enter a valid Jira Base URL (e.g. https://your-domain.atlassian.net)."
+        guard let parsedURL = URL(string: trimmedURL), JiraConfig.isSecureBaseURL(parsedURL) else {
+            errorMessage = "Please enter a valid https:// Jira Base URL (e.g. https://your-domain.atlassian.net)."
             return
         }
         guard let boardId = Int(boardIdText.trimmingCharacters(in: .whitespacesAndNewlines)), boardId > 0 else {

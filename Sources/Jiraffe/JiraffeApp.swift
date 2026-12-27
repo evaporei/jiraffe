@@ -306,8 +306,9 @@ struct JiraffeApp: App {
                 urlString = baseURL.appendingPathComponent("browse").appendingPathComponent(selectedTicket.key).absoluteString
                 confirmation = "Copied link for \(selectedTicket.key)"
             } else {
-                let projectKey = viewModel.snapshot?.board.projectKey ?? "DEMO"
-                urlString = "\(baseURL.absoluteString)/jira/software/c/projects/\(projectKey)/boards/\(boardId)/backlog"
+                let config = JiraConfig(baseURL: baseURL, boardId: boardId, apiToken: "")
+                urlString = config.backlogWebURL(projectKey: viewModel.snapshot?.board.projectKey)?.absoluteString
+                    ?? "\(baseURL.absoluteString)/jira/software/boards/\(boardId)/backlog"
                 confirmation = "Copied board link"
             }
         case nil:

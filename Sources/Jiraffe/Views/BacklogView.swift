@@ -70,7 +70,10 @@ struct BacklogView: View {
                         zoomController.reset()
                     }
                     .disabled(zoomController.isDefault)
-                    if let url = viewModel.activeConfig?.backlogWebURL ?? JiraConfig(apiToken: "").backlogWebURL {
+                    if let url = (viewModel.activeConfig ?? JiraConfig(apiToken: ""))
+                        .backlogWebURL(projectKey: viewModel.snapshot?.board.projectKey),
+                       JiraConfig.isAllowedExternalURL(url)
+                    {
                         Divider()
                         Button("Open Board in Browser") {
                             NSWorkspace.shared.open(url)

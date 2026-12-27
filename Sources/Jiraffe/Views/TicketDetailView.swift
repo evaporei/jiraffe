@@ -245,7 +245,7 @@ struct TicketDetailView: View {
                 }
                 .help("Copy ticket key (\(ticketKey))")
 
-                if let browseURL {
+                if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
                     Button {
                         NSWorkspace.shared.open(browseURL)
                     } label: {
@@ -1904,7 +1904,7 @@ struct TicketDetailView: View {
     private func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
         let jiraHost = boardViewModel.activeConfig?.baseURL.host ?? JiraConfig.defaultBaseURL.host
         guard let target = TicketKeyParser.parseJiraURL(url, jiraHost: jiraHost) else {
-            return .systemAction
+            return JiraConfig.isAllowedExternalURL(url, allowMailto: true) ? .systemAction : .discarded
         }
 
         if let localMatch = boardViewModel.localBoardTicketMatches(query: target.ticketKey, limit: 1)
@@ -2108,7 +2108,9 @@ private struct PullRequestRowView: View {
 
     var body: some View {
         Button {
-            NSWorkspace.shared.open(pr.url)
+            if JiraConfig.isAllowedExternalURL(pr.url) {
+                NSWorkspace.shared.open(pr.url)
+            }
         } label: {
             VStack(alignment: .leading, spacing: metrics.pt(6)) {
                 HStack(alignment: .top, spacing: metrics.pt(6)) {
@@ -2210,8 +2212,10 @@ private struct PullRequestRowView: View {
         .onHover { isHovered = $0 }
         .help("Open \(pr.id) in browser (\(pr.url.absoluteString))")
         .contextMenu {
-            Button("Open Pull Request in Browser") {
-                NSWorkspace.shared.open(pr.url)
+            if JiraConfig.isAllowedExternalURL(pr.url) {
+                Button("Open Pull Request in Browser") {
+                    NSWorkspace.shared.open(pr.url)
+                }
             }
             Button("Copy PR Link", action: onCopyLink)
             if let onCopyBranch {
@@ -2328,7 +2332,7 @@ private struct LinkedIssueRowView: View {
         .contextMenu {
             Button("Open in New Tab", action: onOpen)
             Button("Copy Key", action: onCopyKey)
-            if let browseURL {
+            if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
                 Button("Open in Browser") {
                     NSWorkspace.shared.open(browseURL)
                 }

@@ -132,7 +132,10 @@ struct WorkspaceView: View {
                         Button("Close Tab") {
                             closeTicketTab(tab)
                         }
-                        if case .ticket(let key) = tab.kind, let url = browseURL(forKey: key) {
+                        if case .ticket(let key) = tab.kind,
+                           let url = browseURL(forKey: key),
+                           JiraConfig.isAllowedExternalURL(url)
+                        {
                             Button("Open in Browser") {
                                 NSWorkspace.shared.open(url)
                             }

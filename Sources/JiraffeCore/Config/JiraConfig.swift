@@ -43,6 +43,38 @@ public struct JiraConfig: Sendable, Equatable {
     }
 
     public var backlogWebURL: URL? {
-        URL(string: "\(baseURL.absoluteString)/jira/software/c/projects/DEMO/boards/\(boardId)/backlog")
+        backlogWebURL(projectKey: nil)
+    }
+
+    public func backlogWebURL(projectKey: String?) -> URL? {
+        let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let projectKey, !projectKey.isEmpty {
+            return URL(string: "\(base)/jira/software/c/projects/\(projectKey)/boards/\(boardId)/backlog")
+        }
+        return URL(string: "\(base)/jira/software/boards/\(boardId)/backlog")
+    }
+
+    /// Requires `https://` with a non-empty host so Basic Auth credentials are never sent in cleartext.
+    public static func isSecureBaseURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty
+        else {
+            return false
+        }
+        return true
+    }
+
+    /// Restricts externally opened URLs to safe web schemes (`https`, `http`, and optionally `mailto`).
+    public static func isAllowedExternalURL(_ url: URL, allowMailto: Bool = false) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        switch scheme {
+        case "https", "http":
+            return !(url.host?.isEmpty ?? true)
+        case "mailto":
+            return allowMailto
+        default:
+            return false
+        }
     }
 }

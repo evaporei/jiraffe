@@ -39,8 +39,16 @@ public protocol HTTPTransport: Sendable {
 public final class URLSessionHTTPTransport: HTTPTransport {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            self.session = URLSession(configuration: configuration)
+        }
     }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -844,7 +852,12 @@ public struct JiraClient: Sendable {
         var results: [DevelopmentPullRequest] = []
         for entry in dto.detail ?? [] {
             for pr in entry.pullRequests ?? [] {
-                guard let urlString = pr.url, let url = URL(string: urlString) else { continue }
+                guard let urlString = pr.url,
+                      let url = URL(string: urlString),
+                      JiraConfig.isAllowedExternalURL(url)
+                else {
+                    continue
+                }
                 let reviewers = pr.reviewers ?? []
                 let approvedCount = reviewers.filter { $0.approved == true }.count
                 let authorAvatar = pr.author?.avatar.flatMap(URL.init(string:))

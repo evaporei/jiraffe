@@ -30,6 +30,13 @@ struct PersistenceTests {
         store1.openTicket(t2)
         store1.select("ticket-DEMO-10567")
 
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: tempDir.path)
+        #expect((dirAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        let fileAttrs = try FileManager.default.attributesOfItem(
+            atPath: tempDir.appendingPathComponent("tabs-state.json").path
+        )
+        #expect((fileAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
         // Simulate app relaunch with a fresh store reading from the same directory
         let store2 = TabWorkspaceStore(persistenceStore: PersistenceStore(baseDirectoryURL: tempDir))
         #expect(store2.tabs.count == 3)
