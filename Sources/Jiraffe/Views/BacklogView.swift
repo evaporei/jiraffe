@@ -147,6 +147,7 @@ struct BacklogView: View {
                 }
 
                 AssigneeFilterBar(viewModel: viewModel)
+                    .zIndex(10)
 
                 if viewModel.filteredSections.isEmpty {
                     if viewModel.isSearching {
