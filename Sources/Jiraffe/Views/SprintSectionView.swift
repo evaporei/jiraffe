@@ -5,6 +5,8 @@ struct SprintSectionView: View {
     let section: BacklogSection
     let isExpanded: Bool
     let selectedTicketID: String?
+    let updatingTicketKeys: Set<String>
+    let editCallbacks: TicketRowEditCallbacks
     let onToggle: () -> Void
     let browseURLProvider: (Ticket) -> URL?
     let onSelectTicket: (Ticket) -> Void
@@ -40,7 +42,9 @@ struct SprintSectionView: View {
                             TicketRowView(
                                 ticket: ticket,
                                 isSelected: selectedTicketID == ticket.id,
+                                isUpdating: updatingTicketKeys.contains(ticket.key),
                                 browseURL: browseURLProvider(ticket),
+                                editCallbacks: editCallbacks,
                                 onSelect: { onSelectTicket(ticket) },
                                 onOpenTicket: onOpenTicket
                             )

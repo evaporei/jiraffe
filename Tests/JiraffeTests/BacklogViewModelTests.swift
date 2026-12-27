@@ -256,4 +256,85 @@ struct BacklogViewModelTests {
         #expect(!vm.isStatusExcluded("Done"))
         #expect(vm.filteredSections.flatMap(\.tickets).count == 4)
     }
+
+    @Test("Optimistically updates status, priority, points, and assignee, and rolls back on failure")
+    @MainActor
+    func optimisticUpdatesAndRollback() async {
+        final class SwitchableTransport: HTTPTransport, @unchecked Sendable {
+            var shouldFail = false
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let status = shouldFail ? 400 : 204
+                let data = shouldFail ? Data("{\"errorMessages\":[\"Transition blocked\"]}".utf8) : Data()
+                let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+                return (data, resp)
+            }
+        }
+
+        let transport = SwitchableTransport()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+
+        let sprint = Sprint(id: 1, name: "Sprint 1", state: .active, originBoardId: 42)
+        let ticket = Ticket(
+            id: "1",
+            key: "DEMO-1",
+            summary: "Editable task",
+            issueTypeName: "Story",
+            status: TicketStatus(name: "To Do", category: .todo),
+            priorityName: "Medium",
+            storyPoints: 2,
+            assignee: nil
+        )
+        persistence.saveBoardSnapshot(
+            BoardSnapshot(
+                board: BoardSummary(id: 42, name: "Scrum Board", projectKey: "DEMO"),
+                estimationFieldId: "customfield_10033",
+                sections: [BacklogSection(kind: .sprint(sprint), tickets: [ticket], boardId: 42)]
+            )
+        )
+
+        let dotEnv = tempDir.appendingPathComponent(".env")
+        try? "ATTLASIAN_API_KEY=test-key\n".write(to: dotEnv, atomically: true, encoding: .utf8)
+        let provider = CredentialProvider(
+            defaultDotEnvURL: dotEnv,
+            keychain: InMemoryKeychainStore(token: nil),
+            defaultsSuiteName: "jiraffe.edit.test.\(UUID().uuidString)"
+        )
+
+        let vm = BacklogViewModel(
+            credentialProvider: provider,
+            persistenceStore: persistence,
+            clientFactory: { JiraClient(config: $0, transport: transport) }
+        )
+
+        // 1. Update summary, status, priority, points, assignee successfully
+        let okSummary = await vm.updateSummary(ticketKey: "DEMO-1", summary: "  Renamed task  ")
+        let doneTransition = JiraTransition(
+            id: "441",
+            name: "Done",
+            toStatus: TicketStatus(name: "Done", category: .done)
+        )
+        let okStatus = await vm.updateStatus(ticketKey: "DEMO-1", transition: doneTransition)
+        let okPrio = await vm.updatePriority(ticketKey: "DEMO-1", priority: JiraPriorityOption(id: "2", name: "Critical"))
+        let okPts = await vm.updateStoryPoints(ticketKey: "DEMO-1", points: 5)
+        let alice = Assignee(accountId: "acc-alice", displayName: "Alice Rivera")
+        let okAssignee = await vm.updateAssignee(ticketKey: "DEMO-1", assignee: alice)
+
+        #expect(okSummary && okStatus && okPrio && okPts && okAssignee)
+        let updated = vm.snapshot?.sections[0].tickets[0]
+        #expect(updated?.summary == "Renamed task")
+        #expect(updated?.status.name == "Done")
+        #expect(updated?.priorityName == "Critical")
+        #expect(updated?.storyPoints == 5)
+        #expect(updated?.assignee?.displayName == "Alice Rivera")
+        #expect(vm.snapshot?.sections[0].pointsSummary.done == 5)
+
+        // 2. Failure rolls back cleanly and sets errorMessage
+        transport.shouldFail = true
+        let failed = await vm.updateStoryPoints(ticketKey: "DEMO-1", points: 13)
+        #expect(!failed)
+        #expect(vm.snapshot?.sections[0].tickets[0].storyPoints == 5)
+        #expect(vm.errorMessage?.contains("Transition blocked") == true)
+    }
 }

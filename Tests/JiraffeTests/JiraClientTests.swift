@@ -174,4 +174,80 @@ struct JiraClientTests {
             _ = try await client.fetchBoardSnapshot()
         }
     }
+
+    @Test("Deduplicates transitions by target status preferring exact name match")
+    func deduplicatesTransitions() async throws {
+        let transport = MockHTTPTransport { request in
+            #expect(request.url?.path == "/rest/api/3/issue/DEMO-1/transitions")
+            let body = """
+            {
+              "transitions": [
+                { "id": "111", "name": "Start Progress", "to": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } } },
+                { "id": "551", "name": "In Progress", "to": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } } },
+                { "id": "441", "name": "Done", "to": { "name": "Done", "statusCategory": { "key": "done" } } }
+              ]
+            }
+            """
+            return (Data(body.utf8), 200)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let transitions = try await client.fetchTransitions(issueKey: "DEMO-1")
+        #expect(transitions.count == 2)
+        #expect(transitions[0].id == "551")
+        #expect(transitions[0].toStatus.name == "In Progress")
+        #expect(transitions[1].id == "441")
+    }
+
+    @Test("Sends correct HTTP methods and JSON payloads for status, priority, points, and assignee updates")
+    func sendsWriteMutationPayloads() async throws {
+        final class RecordedRequests: @unchecked Sendable {
+            var items: [(method: String, path: String, body: [String: Any])] = []
+        }
+        let recorded = RecordedRequests()
+
+        let transport = MockHTTPTransport { request in
+            let bodyDict = (request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }) ?? [:]
+            recorded.items.append((request.httpMethod ?? "", request.url?.path ?? "", bodyDict))
+            return (Data(), 204)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        try await client.updateIssueSummary(key: "DEMO-10", summary: "Updated summary")
+        try await client.transitionIssue(key: "DEMO-10", transitionId: "441")
+        try await client.updateIssuePriority(key: "DEMO-10", priority: JiraPriorityOption(id: "2", name: "Critical"))
+        try await client.updateIssueStoryPoints(key: "DEMO-10", points: 5, estimationFieldId: "customfield_10033")
+        try await client.updateIssueStoryPoints(key: "DEMO-10", points: nil, estimationFieldId: "customfield_10033")
+        try await client.updateIssueAssignee(key: "DEMO-10", accountId: "acc-1")
+        try await client.updateIssueAssignee(key: "DEMO-10", accountId: nil)
+
+        #expect(recorded.items.count == 7)
+        #expect(recorded.items[0].method == "PUT")
+        #expect(recorded.items[0].path == "/rest/api/3/issue/DEMO-10")
+        let summaryFields = recorded.items[0].body["fields"] as? [String: Any]
+        #expect(summaryFields?["summary"] as? String == "Updated summary")
+
+        #expect(recorded.items[1].method == "POST")
+        #expect(recorded.items[1].path == "/rest/api/3/issue/DEMO-10/transitions")
+        #expect((recorded.items[1].body["transition"] as? [String: String])?["id"] == "441")
+
+        #expect(recorded.items[2].method == "PUT")
+        #expect(recorded.items[2].path == "/rest/api/3/issue/DEMO-10")
+        let prioFields = recorded.items[2].body["fields"] as? [String: Any]
+        #expect((prioFields?["priority"] as? [String: String])?["id"] == "2")
+
+        let ptsFields = recorded.items[3].body["fields"] as? [String: Any]
+        #expect(ptsFields?["customfield_10033"] as? Double == 5)
+
+        let clearedPtsFields = recorded.items[4].body["fields"] as? [String: Any]
+        #expect(clearedPtsFields?["customfield_10033"] is NSNull)
+
+        #expect(recorded.items[5].method == "PUT")
+        #expect(recorded.items[5].path == "/rest/api/3/issue/DEMO-10/assignee")
+        #expect(recorded.items[5].body["accountId"] as? String == "acc-1")
+
+        #expect(recorded.items[6].body["accountId"] is NSNull)
+    }
 }

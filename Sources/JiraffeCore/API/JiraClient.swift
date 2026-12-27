@@ -160,6 +160,147 @@ public struct JiraClient: Sendable {
         return try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
     }
 
+    // MARK: - Edit Metadata & Mutations
+
+    public func fetchPriorities() async throws -> [JiraPriorityOption] {
+        let dtos: [PriorityOptionDTO] = try await get(path: "/rest/api/3/priority")
+        return dtos.map { JiraPriorityOption(id: $0.id, name: $0.name) }
+    }
+
+    public func fetchTransitions(issueKey: String) async throws -> [JiraTransition] {
+        let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
+        let envelope: TransitionEnvelopeDTO = try await get(
+            path: "/rest/api/3/issue/\(encodedKey)/transitions"
+        )
+        return Self.deduplicateTransitions(envelope.transitions.map { $0.toDomain() })
+    }
+
+    public func transitionIssue(key: String, transitionId: String) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let payload: [String: Any] = ["transition": ["id": transitionId]]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "POST",
+            path: "/rest/api/3/issue/\(encodedKey)/transitions",
+            body: body
+        )
+    }
+
+    public func updateIssueSummary(key: String, summary: String) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let payload: [String: Any] = [
+            "fields": [
+                "summary": summary
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
+    public func updateIssuePriority(key: String, priority: JiraPriorityOption) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let payload: [String: Any] = [
+            "fields": [
+                "priority": ["id": priority.id]
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
+    public func updateIssueStoryPoints(
+        key: String,
+        points: Double?,
+        estimationFieldId: String
+    ) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let fieldValue: Any = points ?? NSNull()
+        let payload: [String: Any] = [
+            "fields": [
+                estimationFieldId: fieldValue
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
+    public func updateIssueAssignee(key: String, accountId: String?) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let payload: [String: Any] = [
+            "accountId": accountId ?? NSNull()
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)/assignee",
+            body: body
+        )
+    }
+
+    public func searchAssignableUsers(
+        projectKey: String,
+        query: String = "",
+        maxResults: Int = 25
+    ) async throws -> [Assignee] {
+        var items = [
+            URLQueryItem(name: "project", value: projectKey),
+            URLQueryItem(name: "maxResults", value: String(maxResults))
+        ]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "query", value: trimmed))
+        }
+        let dtos: [AssignableUserDTO] = try await get(
+            path: "/rest/api/3/user/assignable/search",
+            queryItems: items
+        )
+        return dtos.compactMap { dto in
+            guard dto.active != false else { return nil }
+            let preferredAvatar = dto.avatarUrls?["48x48"]
+                ?? dto.avatarUrls?["32x32"]
+                ?? dto.avatarUrls?["24x24"]
+                ?? dto.avatarUrls?.values.first
+            return Assignee(
+                accountId: dto.accountId,
+                displayName: dto.displayName,
+                avatarURL: preferredAvatar.flatMap(URL.init(string:))
+            )
+        }
+    }
+
+    static func deduplicateTransitions(_ transitions: [JiraTransition]) -> [JiraTransition] {
+        var chosenByTarget: [String: JiraTransition] = [:]
+        var targetOrder: [String] = []
+
+        for transition in transitions {
+            let key = transition.toStatus.name.lowercased()
+            if let existing = chosenByTarget[key] {
+                let existingExact = existing.name.caseInsensitiveCompare(existing.toStatus.name) == .orderedSame
+                let candidateExact = transition.name.caseInsensitiveCompare(transition.toStatus.name) == .orderedSame
+                if candidateExact && !existingExact {
+                    chosenByTarget[key] = transition
+                }
+            } else {
+                chosenByTarget[key] = transition
+                targetOrder.append(key)
+            }
+        }
+
+        return targetOrder.compactMap { chosenByTarget[$0] }
+    }
+
     // MARK: - Endpoints
 
     private func fetchBoard() async throws -> BoardSummary {
@@ -265,6 +406,15 @@ public struct JiraClient: Sendable {
     }
 
     private func getRawData(path: String, queryItems: [URLQueryItem] = []) async throws -> Data {
+        try await sendRawData(method: "GET", path: path, queryItems: queryItems, body: nil)
+    }
+
+    private func sendRawData(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        body: Data? = nil
+    ) async throws -> Data {
         guard var components = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false) else {
             throw JiraClientError.invalidConfiguration("Could not construct URL components.")
         }
@@ -277,10 +427,14 @@ public struct JiraClient: Sendable {
         }
 
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        request.httpMethod = method
         request.timeoutInterval = 30
         request.setValue(config.basicAuthHeader, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
 
         let (data, response) = try await transport.data(for: request)
         switch response.statusCode {
@@ -304,11 +458,21 @@ public struct JiraClient: Sendable {
     private static func extractErrorMessage(from data: Data) -> String {
         struct ErrorEnvelope: Decodable {
             let errorMessages: [String]?
+            let errors: [String: String]?
             let message: String?
         }
         if let parsed = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) {
-            if let messages = parsed.errorMessages, !messages.isEmpty {
-                return messages.joined(separator: "; ")
+            var parts: [String] = []
+            if let messages = parsed.errorMessages {
+                parts.append(contentsOf: messages.filter { !$0.isEmpty })
+            }
+            if let fieldErrors = parsed.errors {
+                for (field, msg) in fieldErrors.sorted(by: { $0.key < $1.key }) where !msg.isEmpty {
+                    parts.append("\(field): \(msg)")
+                }
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: "; ")
             }
             if let message = parsed.message, !message.isEmpty {
                 return message
@@ -730,6 +894,39 @@ private struct IssueDetailFieldsDTO: Decodable {
             avatarURL: preferredAvatar.flatMap(URL.init(string:))
         )
     }
+}
+
+private struct PriorityOptionDTO: Decodable {
+    let id: String
+    let name: String
+}
+
+private struct TransitionEnvelopeDTO: Decodable {
+    struct TransitionDTO: Decodable {
+        let id: String
+        let name: String
+        let to: IssueFieldsDTO.StatusDTO
+
+        func toDomain() -> JiraTransition {
+            JiraTransition(
+                id: id,
+                name: name,
+                toStatus: TicketStatus(
+                    name: to.name,
+                    category: StatusCategory(jiraKey: to.statusCategory?.key)
+                )
+            )
+        }
+    }
+
+    let transitions: [TransitionDTO]
+}
+
+private struct AssignableUserDTO: Decodable {
+    let accountId: String
+    let displayName: String
+    let active: Bool?
+    let avatarUrls: [String: String]?
 }
 
 public enum JiraDateParser {

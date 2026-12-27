@@ -81,6 +81,8 @@ struct WorkspaceView: View {
         case .board:
             BacklogView(
                 viewModel: viewModel,
+                ticketDetailStore: ticketDetailStore,
+                tabStore: tabStore,
                 showSettingsSheet: $showSettingsSheet,
                 onOpenTicket: { ticket in
                     openTicket(ticket)

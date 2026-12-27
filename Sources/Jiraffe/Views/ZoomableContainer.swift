@@ -35,7 +35,7 @@ struct ZoomMetrics {
     }
 
     // Shared backlog table column widths
-    var statusColumnWidth: CGFloat { pt(152) }
+    var statusColumnWidth: CGFloat { pt(124) }
     var priorityColumnWidth: CGFloat { pt(48) }
     var pointsColumnWidth: CGFloat { pt(48) }
     var assigneeColumnWidth: CGFloat { pt(178) }

@@ -98,6 +98,48 @@ public final class TicketDetailStore {
         persistCache()
     }
 
+    /// Keeps any open/cached ticket tab immediately in sync when edited inline on the board.
+    public func applyInlineBoardEdit(
+        key: String,
+        summary: String? = nil,
+        status: TicketStatus? = nil,
+        priorityName: String?? = nil,
+        storyPoints: Double?? = nil,
+        assignee: Assignee?? = nil
+    ) {
+        guard let item = entries[key] else { return }
+        if let preview = item.preview {
+            item.preview = preview.updating(
+                summary: summary,
+                status: status,
+                priorityName: priorityName,
+                storyPoints: storyPoints,
+                assignee: assignee
+            )
+        }
+        if let detail = item.detail {
+            item.detail = TicketDetail(
+                id: detail.id,
+                key: detail.key,
+                summary: summary ?? detail.summary,
+                issueTypeName: detail.issueTypeName,
+                status: status ?? detail.status,
+                priorityName: priorityName ?? detail.priorityName,
+                storyPoints: storyPoints ?? detail.storyPoints,
+                assignee: assignee ?? detail.assignee,
+                reporter: detail.reporter,
+                labels: detail.labels,
+                created: detail.created,
+                updated: Date(),
+                parent: detail.parent,
+                subtasks: detail.subtasks,
+                descriptionBlocks: detail.descriptionBlocks,
+                comments: detail.comments
+            )
+        }
+        persistCache()
+    }
+
     private func persistCache() {
         var payload: [String: PersistedTicketCacheEntry] = [:]
         payload.reserveCapacity(entries.count)

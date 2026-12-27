@@ -171,12 +171,17 @@ public final class TabWorkspaceStore {
     }
 
     public func updateTicketTab(from detail: TicketDetail) {
-        let tabID = "ticket-\(detail.key)"
+        updateTicketTab(key: detail.key, summary: detail.summary, issueTypeName: detail.issueTypeName)
+    }
+
+    public func updateTicketTab(key: String, summary: String, issueTypeName: String? = nil) {
+        let tabID = "ticket-\(key)"
         guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let resolvedIssueType = issueTypeName ?? tabs[index].issueTypeName ?? "Task"
         let updated = SidebarTab.ticketTab(
-            key: detail.key,
-            summary: detail.summary,
-            issueTypeName: detail.issueTypeName
+            key: key,
+            summary: summary,
+            issueTypeName: resolvedIssueType
         )
         guard tabs[index] != updated else { return }
         tabs[index] = updated

@@ -2,78 +2,247 @@ import AppKit
 import JiraffeCore
 import SwiftUI
 
+struct TicketRowEditCallbacks {
+    let availablePriorities: [JiraPriorityOption]
+    let boardAssignees: [Assignee]
+    let fetchTransitions: (String) async throws -> [JiraTransition]
+    let searchAssignableUsers: (String) async throws -> [Assignee]
+    let onUpdateSummary: (Ticket, String) -> Void
+    let onUpdateStatus: (Ticket, JiraTransition) -> Void
+    let onUpdatePriority: (Ticket, JiraPriorityOption) -> Void
+    let onUpdateStoryPoints: (Ticket, Double?) -> Void
+    let onUpdateAssignee: (Ticket, Assignee?) -> Void
+}
+
 struct TicketRowView: View {
     let ticket: Ticket
     let isSelected: Bool
+    let isUpdating: Bool
     let browseURL: URL?
+    let editCallbacks: TicketRowEditCallbacks
     let onSelect: () -> Void
     let onOpenTicket: (Ticket) -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
     @State private var isTextHovered = false
+    @State private var isEditButtonHovered = false
+    @State private var isStatusHovered = false
+    @State private var isPriorityHovered = false
+    @State private var isPointsHovered = false
+    @State private var isAssigneeHovered = false
+
+    @State private var isEditingSummary = false
+    @State private var draftSummary = ""
+    @FocusState private var isSummaryFieldFocused: Bool
+
+    @State private var showStatusPopover = false
+    @State private var showPriorityPopover = false
+    @State private var showPointsPopover = false
+    @State private var showAssigneePopover = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
     }
 
     var body: some View {
-        HStack(spacing: metrics.pt(12)) {
-            // Issue Type + Key + Summary
-            HStack(spacing: metrics.pt(8)) {
+        HStack(alignment: isEditingSummary ? .top : .center, spacing: metrics.pt(12)) {
+            // Issue Type + Key + Summary (with inline edit)
+            HStack(alignment: isEditingSummary ? .top : .center, spacing: metrics.pt(8)) {
                 IssueTypeIconView(
                     issueTypeName: ticket.issueTypeName,
                     size: metrics.pt(15),
-                    showsHoverTooltip: true
+                    showsHoverTooltip: !isEditingSummary
                 )
                 .frame(width: metrics.pt(16), height: metrics.pt(16))
+                .padding(.top, isEditingSummary ? metrics.pt(4) : 0)
 
-                HStack(spacing: metrics.pt(8)) {
+                if isEditingSummary {
                     Text(ticket.key)
                         .font(metrics.mono(12, weight: .medium))
-                        .foregroundStyle(isTextHovered ? Color.accentColor : .secondary)
-                        .underline(isTextHovered)
+                        .foregroundStyle(.secondary)
                         .fixedSize()
+                        .padding(.top, metrics.pt(4))
 
-                    Text(ticket.summary)
-                        .font(metrics.body)
-                        .foregroundStyle(ticket.status.category == .done ? .secondary : .primary)
-                        .underline(isTextHovered)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(ticket.summary)
-                }
-                .contentShape(Rectangle())
-                .onHover { hovering in
-                    isTextHovered = hovering
-                }
-                .onTapGesture {
-                    onSelect()
-                    onOpenTicket(ticket)
-                }
+                    inlineSummaryEditor
+                } else {
+                    HStack(spacing: metrics.pt(8)) {
+                        Text(ticket.key)
+                            .font(metrics.mono(12, weight: .medium))
+                            .foregroundStyle(isTextHovered ? Color.accentColor : .secondary)
+                            .underline(isTextHovered)
+                            .fixedSize()
 
-                Spacer(minLength: 0)
+                        Text(ticket.summary)
+                            .font(metrics.body)
+                            .foregroundStyle(ticket.status.category == .done ? .secondary : .primary)
+                            .underline(isTextHovered)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(ticket.summary)
+                    }
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        isTextHovered = hovering
+                    }
+                    .onTapGesture {
+                        onSelect()
+                        onOpenTicket(ticket)
+                    }
+
+                    if isHovered || isSelected {
+                        Button {
+                            beginSummaryEdit()
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(metrics.font(12, weight: .medium))
+                                .foregroundStyle(isEditButtonHovered ? .primary : .secondary)
+                                .frame(width: metrics.pt(22), height: metrics.pt(22))
+                                .background(
+                                    isEditButtonHovered ? Color.primary.opacity(0.1) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: metrics.pt(5))
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isEditButtonHovered = $0 }
+                        .help("Edit summary")
+                    }
+
+                    if isUpdating {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+
+                    Spacer(minLength: 0)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Status
-            StatusBadgeView(status: ticket.status)
+            // Status (inline editable)
+            Button {
+                onSelect()
+                showStatusPopover = true
+            } label: {
+                HStack(spacing: metrics.pt(4)) {
+                    StatusBadgeView(status: ticket.status)
+                    if isStatusHovered || showStatusPopover {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(metrics.font(8.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, metrics.pt(2))
+                .padding(.horizontal, metrics.pt(3))
+                .background(
+                    (isStatusHovered || showStatusPopover) ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: metrics.pt(6))
+                )
                 .frame(width: metrics.statusColumnWidth, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isStatusHovered = $0 }
+            .popover(isPresented: $showStatusPopover, arrowEdge: .bottom) {
+                StatusEditorPopover(
+                    currentStatusName: ticket.status.name,
+                    fetchTransitions: {
+                        try await editCallbacks.fetchTransitions(ticket.key)
+                    },
+                    onSelect: { transition in
+                        editCallbacks.onUpdateStatus(ticket, transition)
+                    }
+                )
+            }
 
-            // Priority
-            PriorityIconView(priorityName: ticket.priorityName)
+            // Priority (inline editable)
+            Button {
+                onSelect()
+                showPriorityPopover = true
+            } label: {
+                PriorityIconView(
+                    priorityName: ticket.priorityName,
+                    showsHoverTooltip: !showPriorityPopover
+                )
+                .padding(.horizontal, metrics.pt(4))
+                .padding(.vertical, metrics.pt(2))
+                .background(
+                    (isPriorityHovered || showPriorityPopover) ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: metrics.pt(6))
+                )
                 .frame(width: metrics.priorityColumnWidth, alignment: .center)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isPriorityHovered = $0 }
+            .popover(isPresented: $showPriorityPopover, arrowEdge: .bottom) {
+                PriorityEditorPopover(
+                    currentPriorityName: ticket.priorityName,
+                    priorities: editCallbacks.availablePriorities,
+                    onSelect: { priority in
+                        editCallbacks.onUpdatePriority(ticket, priority)
+                    }
+                )
+            }
 
-            // Story Points
-            StoryPointsBadgeView(formattedPoints: ticket.formattedStoryPoints)
-                .frame(width: metrics.pointsColumnWidth, alignment: .center)
+            // Story Points (inline editable)
+            Button {
+                onSelect()
+                showPointsPopover = true
+            } label: {
+                StoryPointsBadgeView(formattedPoints: ticket.formattedStoryPoints)
+                    .padding(.horizontal, metrics.pt(4))
+                    .padding(.vertical, metrics.pt(2))
+                    .background(
+                        (isPointsHovered || showPointsPopover) ? Color.primary.opacity(0.06) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: metrics.pt(6))
+                    )
+                    .frame(width: metrics.pointsColumnWidth, alignment: .center)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isPointsHovered = $0 }
+            .popover(isPresented: $showPointsPopover, arrowEdge: .bottom) {
+                StoryPointsEditorPopover(
+                    currentPoints: ticket.storyPoints,
+                    onSave: { points in
+                        editCallbacks.onUpdateStoryPoints(ticket, points)
+                    }
+                )
+            }
 
-            // Assignee
-            assigneeColumn
-                .frame(width: metrics.assigneeColumnWidth, alignment: .leading)
+            // Assignee (inline editable)
+            Button {
+                onSelect()
+                showAssigneePopover = true
+            } label: {
+                assigneeColumn
+                    .padding(.horizontal, metrics.pt(4))
+                    .padding(.vertical, metrics.pt(2))
+                    .background(
+                        (isAssigneeHovered || showAssigneePopover) ? Color.primary.opacity(0.06) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: metrics.pt(6))
+                    )
+                    .frame(width: metrics.assigneeColumnWidth, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isAssigneeHovered = $0 }
+            .popover(isPresented: $showAssigneePopover, arrowEdge: .bottom) {
+                AssigneeEditorPopover(
+                    currentAssignee: ticket.assignee,
+                    boardAssignees: editCallbacks.boardAssignees,
+                    searchRemoteUsers: { query in
+                        try await editCallbacks.searchAssignableUsers(query)
+                    },
+                    onSelect: { assignee in
+                        editCallbacks.onUpdateAssignee(ticket, assignee)
+                    }
+                )
+            }
         }
         .padding(.horizontal, metrics.pt(14))
-        .padding(.vertical, metrics.pt(8))
+        .padding(.vertical, metrics.pt(7))
         .background(rowBackground)
         .overlay(alignment: .leading) {
             if isSelected {
@@ -101,6 +270,24 @@ struct TicketRowView: View {
 
             Divider()
 
+            Button("Edit Summary…") {
+                beginSummaryEdit()
+            }
+            Button("Change Status…") {
+                showStatusPopover = true
+            }
+            Button("Set Priority…") {
+                showPriorityPopover = true
+            }
+            Button("Edit Story Points…") {
+                showPointsPopover = true
+            }
+            Button("Change Assignee…") {
+                showAssigneePopover = true
+            }
+
+            Divider()
+
             Button("Copy Ticket Key") {
                 copyToPasteboard(ticket.key)
             }
@@ -111,6 +298,95 @@ struct TicketRowView: View {
                 }
             }
         }
+    }
+
+    private var inlineSummaryEditor: some View {
+        VStack(alignment: .trailing, spacing: metrics.pt(6)) {
+            TextField("Ticket summary", text: $draftSummary, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(metrics.body)
+                .lineLimit(1...4)
+                .padding(.horizontal, metrics.pt(8))
+                .padding(.vertical, metrics.pt(5))
+                .background(
+                    Color(nsColor: .textBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                )
+                .focused($isSummaryFieldFocused)
+                .onSubmit {
+                    commitSummaryEdit()
+                }
+                .onExitCommand {
+                    cancelSummaryEdit()
+                }
+
+            HStack(spacing: metrics.pt(5)) {
+                Button {
+                    commitSummaryEdit()
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(metrics.font(11, weight: .semibold))
+                        .frame(width: metrics.pt(26), height: metrics.pt(24))
+                        .background(
+                            Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: metrics.pt(5))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: metrics.pt(5))
+                                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(draftSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Save summary (Return)")
+
+                Button {
+                    cancelSummaryEdit()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(metrics.font(11, weight: .semibold))
+                        .frame(width: metrics.pt(26), height: metrics.pt(24))
+                        .background(
+                            Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: metrics.pt(5))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: metrics.pt(5))
+                                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Cancel (Esc)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func beginSummaryEdit() {
+        onSelect()
+        draftSummary = ticket.summary
+        isEditingSummary = true
+        isSummaryFieldFocused = true
+    }
+
+    private func commitSummaryEdit() {
+        let trimmed = draftSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        isEditingSummary = false
+        isSummaryFieldFocused = false
+        guard !trimmed.isEmpty, trimmed != ticket.summary else { return }
+        editCallbacks.onUpdateSummary(ticket, trimmed)
+    }
+
+    private func cancelSummaryEdit() {
+        isEditingSummary = false
+        isSummaryFieldFocused = false
+        draftSummary = ticket.summary
     }
 
     private var rowBackground: Color {

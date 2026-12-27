@@ -156,6 +156,57 @@ public struct Ticket: Sendable, Equatable, Identifiable, Codable {
         guard let storyPoints else { return nil }
         return StoryPointsFormatter.format(storyPoints)
     }
+
+    public func updating(
+        summary: String? = nil,
+        status: TicketStatus? = nil,
+        priorityName: String?? = nil,
+        storyPoints: Double?? = nil,
+        assignee: Assignee?? = nil
+    ) -> Ticket {
+        Ticket(
+            id: id,
+            key: key,
+            summary: summary ?? self.summary,
+            issueTypeName: issueTypeName,
+            isSubtask: isSubtask,
+            status: status ?? self.status,
+            priorityName: priorityName ?? self.priorityName,
+            storyPoints: storyPoints ?? self.storyPoints,
+            assignee: assignee ?? self.assignee,
+            parentKey: parentKey
+        )
+    }
+}
+
+public struct JiraTransition: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let toStatus: TicketStatus
+
+    public init(id: String, name: String, toStatus: TicketStatus) {
+        self.id = id
+        self.name = name
+        self.toStatus = toStatus
+    }
+}
+
+public struct JiraPriorityOption: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public static let defaultFallbacks: [JiraPriorityOption] = [
+        JiraPriorityOption(id: "2", name: "Critical"),
+        JiraPriorityOption(id: "10100", name: "High"),
+        JiraPriorityOption(id: "10001", name: "Medium"),
+        JiraPriorityOption(id: "10101", name: "Low"),
+        JiraPriorityOption(id: "10200", name: "None")
+    ]
 }
 
 public enum StoryPointsFormatter {

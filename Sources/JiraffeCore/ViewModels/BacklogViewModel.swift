@@ -32,6 +32,8 @@ public final class BacklogViewModel {
 
     public private(set) var snapshot: BoardSnapshot?
     public private(set) var activeConfig: JiraConfig?
+    public private(set) var availablePriorities: [JiraPriorityOption] = JiraPriorityOption.defaultFallbacks
+    public private(set) var updatingTicketKeys: Set<String> = []
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
 
@@ -376,7 +378,13 @@ public final class BacklogViewModel {
             let config = try credentialProvider.resolve()
             self.activeConfig = config
             let client = clientFactory(config)
-            let fetched = try await client.fetchBoardSnapshot()
+            async let snapshotTask = client.fetchBoardSnapshot()
+            async let prioritiesTask: [JiraPriorityOption]? = try? client.fetchPriorities()
+
+            let fetched = try await snapshotTask
+            if let fetchedPriorities = await prioritiesTask, !fetchedPriorities.isEmpty {
+                self.availablePriorities = fetchedPriorities
+            }
             self.snapshot = fetched
             self.hasRefreshedThisSession = true
             persistenceStore.saveBoardSnapshot(fetched)
@@ -400,6 +408,174 @@ public final class BacklogViewModel {
         hasInitializedExpansion = false
         hasRefreshedThisSession = false
         await refresh()
+    }
+
+    // MARK: - Inline Ticket Editing
+
+    public func isUpdatingTicket(_ key: String) -> Bool {
+        updatingTicketKeys.contains(key)
+    }
+
+    public func fetchTransitions(for ticketKey: String) async throws -> [JiraTransition] {
+        let client = try resolvedClient()
+        let raw = try await client.fetchTransitions(issueKey: ticketKey)
+        return raw.sorted { lhs, rhs in
+            let lKey = Self.statusSortKey(lhs.toStatus)
+            let rKey = Self.statusSortKey(rhs.toStatus)
+            if lKey != rKey {
+                return lKey < rKey
+            }
+            return lhs.toStatus.name.localizedCaseInsensitiveCompare(rhs.toStatus.name) == .orderedAscending
+        }
+    }
+
+    public func searchAssignableUsers(query: String) async throws -> [Assignee] {
+        let client = try resolvedClient()
+        let projectKey = snapshot?.board.projectKey ?? "DEMO"
+        return try await client.searchAssignableUsers(projectKey: projectKey, query: query, maxResults: 25)
+    }
+
+    @discardableResult
+    public func updateSummary(
+        ticketKey: String,
+        summary: String
+    ) async -> Bool {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return await performOptimisticTicketUpdate(
+            ticketKey: ticketKey,
+            transform: { $0.updating(summary: trimmed) },
+            remoteUpdate: { client, _ in
+                try await client.updateIssueSummary(key: ticketKey, summary: trimmed)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateStatus(
+        ticketKey: String,
+        transition: JiraTransition
+    ) async -> Bool {
+        await performOptimisticTicketUpdate(
+            ticketKey: ticketKey,
+            transform: { $0.updating(status: transition.toStatus) },
+            remoteUpdate: { client, _ in
+                try await client.transitionIssue(key: ticketKey, transitionId: transition.id)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updatePriority(
+        ticketKey: String,
+        priority: JiraPriorityOption
+    ) async -> Bool {
+        await performOptimisticTicketUpdate(
+            ticketKey: ticketKey,
+            transform: { $0.updating(priorityName: .some(priority.name)) },
+            remoteUpdate: { client, _ in
+                try await client.updateIssuePriority(key: ticketKey, priority: priority)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateStoryPoints(
+        ticketKey: String,
+        points: Double?
+    ) async -> Bool {
+        await performOptimisticTicketUpdate(
+            ticketKey: ticketKey,
+            transform: { $0.updating(storyPoints: .some(points)) },
+            remoteUpdate: { client, estimationFieldId in
+                try await client.updateIssueStoryPoints(
+                    key: ticketKey,
+                    points: points,
+                    estimationFieldId: estimationFieldId
+                )
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateAssignee(
+        ticketKey: String,
+        assignee: Assignee?
+    ) async -> Bool {
+        await performOptimisticTicketUpdate(
+            ticketKey: ticketKey,
+            transform: { $0.updating(assignee: .some(assignee)) },
+            remoteUpdate: { client, _ in
+                try await client.updateIssueAssignee(key: ticketKey, accountId: assignee?.accountId)
+            }
+        )
+    }
+
+    public func dismissError() {
+        errorMessage = nil
+    }
+
+    private func resolvedClient() throws -> JiraClient {
+        let config: JiraConfig
+        if let activeConfig {
+            config = activeConfig
+        } else {
+            config = try credentialProvider.resolve()
+            self.activeConfig = config
+        }
+        return clientFactory(config)
+    }
+
+    private func performOptimisticTicketUpdate(
+        ticketKey: String,
+        transform: (Ticket) -> Ticket,
+        remoteUpdate: (JiraClient, String) async throws -> Void
+    ) async -> Bool {
+        guard let previousSnapshot = snapshot else { return false }
+        errorMessage = nil
+        updatingTicketKeys.insert(ticketKey)
+        defer { updatingTicketKeys.remove(ticketKey) }
+
+        let updatedSnapshot = Self.replacingTicket(
+            in: previousSnapshot,
+            key: ticketKey,
+            transform: transform
+        )
+        self.snapshot = updatedSnapshot
+
+        do {
+            let client = try resolvedClient()
+            try await remoteUpdate(client, previousSnapshot.estimationFieldId)
+            persistenceStore.saveBoardSnapshot(updatedSnapshot)
+            return true
+        } catch {
+            self.snapshot = previousSnapshot
+            self.errorMessage = "Couldn't update \(ticketKey): \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private static func replacingTicket(
+        in snapshot: BoardSnapshot,
+        key: String,
+        transform: (Ticket) -> Ticket
+    ) -> BoardSnapshot {
+        let updatedSections = snapshot.sections.map { section in
+            let updatedTickets = section.tickets.map { ticket in
+                ticket.key == key ? transform(ticket) : ticket
+            }
+            return BacklogSection(
+                kind: section.kind,
+                tickets: updatedTickets,
+                boardId: snapshot.board.id
+            )
+        }
+        return BoardSnapshot(
+            board: snapshot.board,
+            estimationFieldId: snapshot.estimationFieldId,
+            sections: updatedSections,
+            fetchedAt: snapshot.fetchedAt
+        )
     }
 
     private func persistUIState() {

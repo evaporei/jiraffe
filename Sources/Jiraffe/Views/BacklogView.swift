@@ -4,6 +4,8 @@ import SwiftUI
 
 struct BacklogView: View {
     @Bindable var viewModel: BacklogViewModel
+    @Bindable var ticketDetailStore: TicketDetailStore
+    @Bindable var tabStore: TabWorkspaceStore
     @Binding var showSettingsSheet: Bool
     let onOpenTicket: (Ticket) -> Void
 
@@ -182,6 +184,8 @@ struct BacklogView: View {
                                     section: section,
                                     isExpanded: viewModel.isSectionExpanded(section),
                                     selectedTicketID: viewModel.selectedTicketID,
+                                    updatingTicketKeys: viewModel.updatingTicketKeys,
+                                    editCallbacks: rowEditCallbacks,
                                     onToggle: { viewModel.toggleSection(section.id) },
                                     browseURLProvider: { ticket in
                                         viewModel.browseURL(for: ticket)
@@ -200,6 +204,74 @@ struct BacklogView: View {
         }
     }
 
+    private var rowEditCallbacks: TicketRowEditCallbacks {
+        TicketRowEditCallbacks(
+            availablePriorities: viewModel.availablePriorities,
+            boardAssignees: viewModel.availableAssignees.map(\.assignee),
+            fetchTransitions: { key in
+                try await viewModel.fetchTransitions(for: key)
+            },
+            searchAssignableUsers: { query in
+                try await viewModel.searchAssignableUsers(query: query)
+            },
+            onUpdateSummary: { ticket, newSummary in
+                Task {
+                    if await viewModel.updateSummary(ticketKey: ticket.key, summary: newSummary) {
+                        ticketDetailStore.applyInlineBoardEdit(
+                            key: ticket.key,
+                            summary: newSummary
+                        )
+                        tabStore.updateTicketTab(
+                            key: ticket.key,
+                            summary: newSummary,
+                            issueTypeName: ticket.issueTypeName
+                        )
+                    }
+                }
+            },
+            onUpdateStatus: { ticket, transition in
+                Task {
+                    if await viewModel.updateStatus(ticketKey: ticket.key, transition: transition) {
+                        ticketDetailStore.applyInlineBoardEdit(
+                            key: ticket.key,
+                            status: transition.toStatus
+                        )
+                    }
+                }
+            },
+            onUpdatePriority: { ticket, priority in
+                Task {
+                    if await viewModel.updatePriority(ticketKey: ticket.key, priority: priority) {
+                        ticketDetailStore.applyInlineBoardEdit(
+                            key: ticket.key,
+                            priorityName: .some(priority.name)
+                        )
+                    }
+                }
+            },
+            onUpdateStoryPoints: { ticket, points in
+                Task {
+                    if await viewModel.updateStoryPoints(ticketKey: ticket.key, points: points) {
+                        ticketDetailStore.applyInlineBoardEdit(
+                            key: ticket.key,
+                            storyPoints: .some(points)
+                        )
+                    }
+                }
+            },
+            onUpdateAssignee: { ticket, assignee in
+                Task {
+                    if await viewModel.updateAssignee(ticketKey: ticket.key, assignee: assignee) {
+                        ticketDetailStore.applyInlineBoardEdit(
+                            key: ticket.key,
+                            assignee: .some(assignee)
+                        )
+                    }
+                }
+            }
+        )
+    }
+
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -213,6 +285,16 @@ struct BacklogView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+
+            Button {
+                viewModel.dismissError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Dismiss")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
