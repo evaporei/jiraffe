@@ -25,6 +25,20 @@ struct TicketDetailView: View {
     @State private var editingCommentID: String?
     @State private var editingCommentText = ""
     @FocusState private var isEditCommentFocused: Bool
+    @State private var isEditingTitle = false
+    @State private var draftTitle = ""
+    @State private var isTitleHovered = false
+    @FocusState private var isTitleFocused: Bool
+    @State private var isEditingDescription = false
+    @State private var draftDescription = ""
+    @FocusState private var isDescriptionFocused: Bool
+    @State private var editingRichFieldID: String?
+    @State private var draftRichFieldText = ""
+    @FocusState private var isRichFieldFocused: Bool
+
+    private var hasActiveInlineEditor: Bool {
+        isEditingTitle || isEditingDescription || editingRichFieldID != nil || editingCommentID != nil
+    }
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -231,10 +245,42 @@ struct TicketDetailView: View {
                     }
                 }
 
-                Text(summary)
-                    .font(metrics.title2)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+                if isEditingTitle {
+                    titleEditorView
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: metrics.pt(8)) {
+                        Text(summary)
+                            .font(metrics.title2)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+
+                        if entry.updatingFieldIDs.contains("summary") {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else if isTitleHovered {
+                            Button {
+                                beginEditingTitle()
+                            } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(metrics.font(13, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(metrics.pt(4))
+                                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: metrics.pt(5)))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Edit title")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onHover { isTitleHovered = $0 }
+                    .contextMenu {
+                        Button("Edit Title") {
+                            beginEditingTitle()
+                        }
+                    }
+                }
             }
 
             if let error = entry.errorMessage {
@@ -266,9 +312,44 @@ struct TicketDetailView: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: metrics.pt(8)))
             }
 
-            // Description
-            detailCard(title: "Description", systemImage: "text.alignleft") {
-                if entry.isLoading && entry.detail == nil {
+            // Description (editable)
+            detailCard(
+                title: "Description",
+                systemImage: "text.alignleft",
+                headerTrailing: {
+                    if entry.updatingFieldIDs.contains("description") {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else if !isEditingDescription && entry.detail != nil {
+                        Button {
+                            beginEditingDescription()
+                        } label: {
+                            HStack(spacing: metrics.pt(3)) {
+                                Image(systemName: "square.and.pencil")
+                                    .font(metrics.font(10.5, weight: .medium))
+                                Text("Edit")
+                                    .font(metrics.caption)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, metrics.pt(6))
+                            .padding(.vertical, metrics.pt(2))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Edit description")
+                    }
+                }
+            ) {
+                if isEditingDescription {
+                    richTextEditorView(
+                        text: $draftDescription,
+                        placeholder: "Add a description…",
+                        isSaving: entry.updatingFieldIDs.contains("description"),
+                        focusBinding: $isDescriptionFocused,
+                        onCancel: { cancelEditingDescription() },
+                        onSave: { saveDescription() }
+                    )
+                } else if entry.isLoading && entry.detail == nil {
                     HStack(spacing: metrics.pt(8)) {
                         ProgressView()
                             .controlSize(.small)
@@ -290,8 +371,46 @@ struct TicketDetailView: View {
             if let richFields = entry.detail?.populatedRichTextFields, !richFields.isEmpty {
                 ForEach(richFields) { field in
                     if case .richText(let blocks) = field.value {
-                        detailCard(title: field.name, systemImage: "doc.plaintext") {
-                            RichBlocksView(blocks: blocks)
+                        let isEditingThisField = editingRichFieldID == field.id
+                        detailCard(
+                            title: field.name,
+                            systemImage: "doc.plaintext",
+                            headerTrailing: {
+                                if entry.updatingFieldIDs.contains(field.id) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else if !isEditingThisField {
+                                    Button {
+                                        beginEditingRichField(field, blocks: blocks)
+                                    } label: {
+                                        HStack(spacing: metrics.pt(3)) {
+                                            Image(systemName: "square.and.pencil")
+                                                .font(metrics.font(10.5, weight: .medium))
+                                            Text("Edit")
+                                                .font(metrics.caption)
+                                        }
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, metrics.pt(6))
+                                        .padding(.vertical, metrics.pt(2))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Edit \(field.name)")
+                                }
+                            }
+                        ) {
+                            if isEditingThisField {
+                                richTextEditorView(
+                                    text: $draftRichFieldText,
+                                    placeholder: "Edit \(field.name)…",
+                                    isSaving: entry.updatingFieldIDs.contains(field.id),
+                                    focusBinding: $isRichFieldFocused,
+                                    onCancel: { cancelEditingRichField() },
+                                    onSave: { saveRichField(field.id) }
+                                )
+                            } else {
+                                RichBlocksView(blocks: blocks)
+                            }
                         }
                     }
                 }
@@ -504,10 +623,211 @@ struct TicketDetailView: View {
         }
     }
 
+    private var titleEditorView: some View {
+        let isSaving = entry.updatingFieldIDs.contains("summary")
+        let canSave = !draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
+
+        return VStack(alignment: .trailing, spacing: metrics.pt(8)) {
+            TextField("Ticket title", text: $draftTitle, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(metrics.title2)
+                .lineLimit(1...4)
+                .padding(.horizontal, metrics.pt(10))
+                .padding(.vertical, metrics.pt(7))
+                .background(
+                    Color(nsColor: .textBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                )
+                .focused($isTitleFocused)
+                .onSubmit {
+                    saveTitle()
+                }
+                .onExitCommand {
+                    cancelEditingTitle()
+                }
+
+            HStack(spacing: metrics.pt(6)) {
+                Text("Return to save · Esc to cancel")
+                    .font(metrics.caption2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button("Cancel") {
+                    cancelEditingTitle()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isSaving)
+
+                Button {
+                    saveTitle()
+                } label: {
+                    if isSaving {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Saving…")
+                        }
+                    } else {
+                        Text("Save")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!canSave)
+            }
+        }
+    }
+
+    private func richTextEditorView(
+        text: Binding<String>,
+        placeholder: String,
+        isSaving: Bool,
+        focusBinding: FocusState<Bool>.Binding,
+        onCancel: @escaping () -> Void,
+        onSave: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: metrics.pt(8)) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: text)
+                    .font(metrics.body)
+                    .scrollContentBackground(.hidden)
+                    .focused(focusBinding)
+                    .padding(metrics.pt(6))
+                    .frame(minHeight: metrics.pt(150), maxHeight: metrics.pt(420))
+                    .onExitCommand {
+                        onCancel()
+                    }
+
+                if text.wrappedValue.isEmpty {
+                    Text(placeholder)
+                        .font(metrics.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, metrics.pt(11))
+                        .padding(.vertical, metrics.pt(7))
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(
+                Color(nsColor: .textBackgroundColor),
+                in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1.5)
+            )
+
+            HStack(spacing: metrics.pt(8)) {
+                Text("Markdown supported · ⌘↩ to save · Esc to cancel")
+                    .font(metrics.caption2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isSaving)
+
+                Button(action: onSave) {
+                    if isSaving {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Saving…")
+                        }
+                    } else {
+                        Text("Save")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(isSaving)
+            }
+        }
+    }
+
+    private func beginEditingTitle() {
+        draftTitle = summary
+        isEditingTitle = true
+        isTitleFocused = true
+    }
+
+    private func cancelEditingTitle() {
+        isEditingTitle = false
+        isTitleFocused = false
+        draftTitle = summary
+    }
+
+    private func saveTitle() {
+        let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed == summary {
+            cancelEditingTitle()
+            return
+        }
+        Task {
+            if await detailStore.updateSummary(key: ticketKey, summary: trimmed) {
+                boardViewModel.applyExternalTicketEdit(key: ticketKey, summary: trimmed)
+                if let loaded = detailStore.entry(for: ticketKey).detail {
+                    onDetailLoaded(loaded)
+                }
+                isEditingTitle = false
+                isTitleFocused = false
+            }
+        }
+    }
+
+    private func beginEditingDescription() {
+        draftDescription = ADFMarkdownSerializer.markdown(from: entry.detail?.descriptionBlocks ?? [])
+        isEditingDescription = true
+        isDescriptionFocused = true
+    }
+
+    private func cancelEditingDescription() {
+        isEditingDescription = false
+        isDescriptionFocused = false
+        draftDescription = ""
+    }
+
+    private func saveDescription() {
+        let draft = draftDescription
+        Task {
+            if await detailStore.updateDescription(key: ticketKey, text: draft) {
+                isEditingDescription = false
+                isDescriptionFocused = false
+                draftDescription = ""
+            }
+        }
+    }
+
+    private func beginEditingRichField(_ field: DynamicIssueField, blocks: [RichBlock]) {
+        draftRichFieldText = ADFMarkdownSerializer.markdown(from: blocks)
+        editingRichFieldID = field.id
+        isRichFieldFocused = true
+    }
+
+    private func cancelEditingRichField() {
+        editingRichFieldID = nil
+        draftRichFieldText = ""
+        isRichFieldFocused = false
+    }
+
+    private func saveRichField(_ fieldID: String) {
+        let draft = draftRichFieldText
+        Task {
+            if await detailStore.updateRichTextField(key: ticketKey, fieldID: fieldID, text: draft) {
+                editingRichFieldID = nil
+                draftRichFieldText = ""
+                isRichFieldFocused = false
+            }
+        }
+    }
+
     private var commentComposer: some View {
         let canPost = !newCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !entry.isPostingComment
-            && editingCommentID == nil
+            && !hasActiveInlineEditor
 
         return VStack(alignment: .leading, spacing: metrics.pt(8)) {
             ZStack(alignment: .topLeading) {
@@ -1241,6 +1561,15 @@ struct TicketDetailView: View {
         systemImage: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
+        detailCard(title: title, systemImage: systemImage, headerTrailing: { EmptyView() }, content: content)
+    }
+
+    private func detailCard<HeaderTrailing: View, Content: View>(
+        title: String,
+        systemImage: String,
+        @ViewBuilder headerTrailing: () -> HeaderTrailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(alignment: .leading, spacing: metrics.pt(10)) {
             HStack(spacing: metrics.pt(6)) {
                 Image(systemName: systemImage)
@@ -1249,6 +1578,8 @@ struct TicketDetailView: View {
                 Text(title)
                     .font(metrics.font(12, weight: .semibold))
                     .foregroundStyle(.secondary)
+                Spacer()
+                headerTrailing()
             }
 
             content()

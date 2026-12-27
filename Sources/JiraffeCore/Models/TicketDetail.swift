@@ -346,6 +346,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         assignee: Assignee?? = nil,
         reporter: Assignee?? = nil,
         labels: [String]? = nil,
+        descriptionBlocks: [RichBlock]? = nil,
         dynamicFields: [DynamicIssueField]? = nil,
         updated: Date? = nil
     ) -> TicketDetail {
@@ -364,7 +365,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
             updated: updated ?? self.updated,
             parent: parent,
             subtasks: subtasks,
-            descriptionBlocks: descriptionBlocks,
+            descriptionBlocks: descriptionBlocks ?? self.descriptionBlocks,
             comments: comments,
             dynamicFields: dynamicFields ?? self.dynamicFields
         )

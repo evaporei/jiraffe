@@ -184,6 +184,27 @@ public struct JiraClient: Sendable {
         )
     }
 
+    public func updateIssueDescription(key: String, text: String) async throws {
+        try await updateIssueRichTextField(key: key, fieldId: "description", text: text)
+    }
+
+    public func updateIssueRichTextField(key: String, fieldId: String, text: String) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fieldValue: Any = trimmed.isEmpty ? NSNull() : ADFBuilder.documentObject(from: trimmed)
+        let payload: [String: Any] = [
+            "fields": [
+                fieldId: fieldValue
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
     public func updateIssuePriority(key: String, priority: JiraPriorityOption) async throws {
         let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
         let payload: [String: Any] = [

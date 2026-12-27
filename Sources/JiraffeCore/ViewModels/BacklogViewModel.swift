@@ -524,6 +524,7 @@ public final class BacklogViewModel {
     /// Syncs edits made inside an open ticket detail tab back into the cached board snapshot immediately.
     public func applyExternalTicketEdit(
         key: String,
+        summary: String? = nil,
         status: TicketStatus? = nil,
         priorityName: String?? = nil,
         storyPoints: Double?? = nil,
@@ -532,6 +533,7 @@ public final class BacklogViewModel {
         guard let currentSnapshot = snapshot else { return }
         let updated = Self.replacingTicket(in: currentSnapshot, key: key) { ticket in
             ticket.updating(
+                summary: summary,
                 status: status,
                 priorityName: priorityName,
                 storyPoints: storyPoints,

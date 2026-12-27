@@ -132,7 +132,94 @@ public final class TicketDetailStore {
         entries[key]?.errorMessage = nil
     }
 
-    // MARK: - Inspector Field Mutations
+    // MARK: - Inspector & Content Mutations
+
+    @discardableResult
+    public func updateSummary(
+        key: String,
+        summary: String
+    ) async -> Bool {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: "summary",
+            transformPreview: { $0.updating(summary: trimmed) },
+            transformDetail: { $0.updating(summary: trimmed, updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssueSummary(key: key, summary: trimmed)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateDescription(
+        key: String,
+        text: String
+    ) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedBlocks: [RichBlock]
+        if trimmed.isEmpty {
+            parsedBlocks = []
+        } else if let data = try? JSONSerialization.data(withJSONObject: ADFBuilder.documentObject(from: trimmed)) {
+            parsedBlocks = ADFParser.parseDocument(from: data)
+        } else {
+            parsedBlocks = [.paragraph(id: "desc-0", markdown: trimmed)]
+        }
+
+        return await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: "description",
+            transformPreview: { $0 },
+            transformDetail: { $0.updating(descriptionBlocks: parsedBlocks, updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssueDescription(key: key, text: trimmed)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateRichTextField(
+        key: String,
+        fieldID: String,
+        text: String
+    ) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedBlocks: [RichBlock]
+        if trimmed.isEmpty {
+            parsedBlocks = []
+        } else if let data = try? JSONSerialization.data(withJSONObject: ADFBuilder.documentObject(from: trimmed)) {
+            parsedBlocks = ADFParser.parseDocument(from: data)
+        } else {
+            parsedBlocks = [.paragraph(id: "\(fieldID)-0", markdown: trimmed)]
+        }
+
+        return await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: fieldID,
+            transformPreview: { $0 },
+            transformDetail: { detail in
+                let updatedFields = detail.dynamicFields.map { field in
+                    guard field.id == fieldID else { return field }
+                    return DynamicIssueField(
+                        id: field.id,
+                        name: field.name,
+                        value: parsedBlocks.isEmpty ? nil : .richText(parsedBlocks),
+                        isRichTextField: field.isRichTextField,
+                        isSprintField: field.isSprintField,
+                        editKind: field.editKind,
+                        allowedOptions: field.allowedOptions,
+                        selectedOptionIDs: field.selectedOptionIDs,
+                        selectedChildOptionID: field.selectedChildOptionID
+                    )
+                }
+                return detail.updating(dynamicFields: updatedFields, updated: Date())
+            },
+            remoteUpdate: { client in
+                try await client.updateIssueRichTextField(key: key, fieldId: fieldID, text: trimmed)
+            }
+        )
+    }
 
     @discardableResult
     public func updateStatus(

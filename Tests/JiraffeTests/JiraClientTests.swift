@@ -351,4 +351,36 @@ struct JiraClientTests {
             Issue.record("Expected updated paragraph")
         }
     }
+
+    @Test("Updates ticket description with ADF document or null when cleared")
+    func updatesTicketDescription() async throws {
+        final class Recorder: @unchecked Sendable {
+            var bodies: [[String: Any]] = []
+        }
+        let recorder = Recorder()
+
+        let transport = MockHTTPTransport { request in
+            #expect(request.httpMethod == "PUT")
+            #expect(request.url?.path == "/rest/api/3/issue/DEMO-10567")
+            if let data = request.httpBody,
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            {
+                recorder.bodies.append(dict)
+            }
+            return (Data(), 204)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        try await client.updateIssueDescription(key: "DEMO-10567", text: "## Goal\n- Ship cleanly")
+        try await client.updateIssueDescription(key: "DEMO-10567", text: "   ")
+
+        #expect(recorder.bodies.count == 2)
+        let firstFields = recorder.bodies[0]["fields"] as? [String: Any]
+        let adf = firstFields?["description"] as? [String: Any]
+        #expect(adf?["type"] as? String == "doc")
+        #expect(adf?["version"] as? Int == 1)
+
+        let secondFields = recorder.bodies[1]["fields"] as? [String: Any]
+        #expect(secondFields?["description"] is NSNull)
+    }
 }
