@@ -309,4 +309,46 @@ struct JiraClientTests {
         #expect(comment.created != nil)
         #expect(comment.blocks.count == 1)
     }
+
+    @Test("Updates an existing comment via PUT and decodes the updated TicketComment")
+    func updatesExistingComment() async throws {
+        let transport = MockHTTPTransport { request in
+            #expect(request.httpMethod == "PUT")
+            #expect(request.url?.path == "/rest/api/3/issue/DEMO-10567/comment/99001")
+            let bodyObj = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+            let adf = bodyObj?["body"] as? [String: Any]
+            #expect(adf?["type"] as? String == "doc")
+
+            let responseJSON = """
+            {
+              "id": "99001",
+              "author": { "accountId": "u1", "displayName": "Alice Rivera" },
+              "created": "2026-12-27T15:20:00.000-0300",
+              "updated": "2026-12-27T15:25:00.000-0300",
+              "body": {
+                "type": "doc",
+                "version": 1,
+                "content": [
+                  { "type": "paragraph", "content": [{ "type": "text", "text": "Updated comment text" }] }
+                ]
+              }
+            }
+            """
+            return (Data(responseJSON.utf8), 200)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let updated = try await client.updateComment(
+            issueKey: "DEMO-10567",
+            commentId: "99001",
+            text: "Updated comment text"
+        )
+        #expect(updated.id == "99001")
+        #expect(updated.updated != nil)
+        if case .paragraph(_, let md) = updated.blocks.first {
+            #expect(md == "Updated comment text")
+        } else {
+            Issue.record("Expected updated paragraph")
+        }
+    }
 }

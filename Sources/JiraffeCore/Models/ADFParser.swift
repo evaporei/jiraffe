@@ -336,6 +336,71 @@ public enum ADFBuilder {
                 continue
             }
 
+            // Heading (# .. ######)
+            if let (level, headingText) = parseHeadingLine(trimmed) {
+                contentNodes.append([
+                    "type": "heading",
+                    "attrs": ["level": level],
+                    "content": parseInlineNodes(headingText)
+                ])
+                idx += 1
+                continue
+            }
+
+            // Horizontal rule (---)
+            if trimmed == "---" || trimmed == "***" {
+                contentNodes.append(["type": "rule"])
+                idx += 1
+                continue
+            }
+
+            // Blockquote (> ...)
+            if trimmed.hasPrefix("> ") {
+                var quoteLines: [String] = []
+                while idx < lines.count {
+                    let candidate = lines[idx].trimmingCharacters(in: .whitespaces)
+                    guard candidate.hasPrefix("> ") else { break }
+                    quoteLines.append(String(candidate.dropFirst(2)))
+                    idx += 1
+                }
+                var inline: [[String: Any]] = []
+                for (qIdx, qLine) in quoteLines.enumerated() {
+                    if qIdx > 0 { inline.append(["type": "hardBreak"]) }
+                    inline.append(contentsOf: parseInlineNodes(qLine))
+                }
+                contentNodes.append([
+                    "type": "blockquote",
+                    "content": [["type": "paragraph", "content": inline]]
+                ])
+                continue
+            }
+
+            // Ordered list (1. item)
+            if let firstOrdered = parseOrderedListLine(trimmed) {
+                var listItems: [[String: Any]] = []
+                var currentItem: String? = firstOrdered
+                while idx < lines.count, let itemText = currentItem {
+                    listItems.append([
+                        "type": "listItem",
+                        "content": [[
+                            "type": "paragraph",
+                            "content": parseInlineNodes(itemText)
+                        ]]
+                    ])
+                    idx += 1
+                    if idx < lines.count {
+                        currentItem = parseOrderedListLine(lines[idx].trimmingCharacters(in: .whitespaces))
+                    } else {
+                        currentItem = nil
+                    }
+                }
+                contentNodes.append([
+                    "type": "orderedList",
+                    "content": listItems
+                ])
+                continue
+            }
+
             // Bullet list (- item or * item)
             if isBulletLine(trimmed) {
                 var listItems: [[String: Any]] = []
@@ -361,12 +426,20 @@ public enum ADFBuilder {
                 continue
             }
 
-            // Regular paragraph (group consecutive non-empty, non-fence, non-bullet lines with hardBreak)
+            // Regular paragraph (group consecutive non-empty, non-block lines with hardBreak)
             var paragraphLines: [String] = []
             while idx < lines.count {
                 let current = lines[idx]
                 let currentTrimmed = current.trimmingCharacters(in: .whitespaces)
-                if currentTrimmed.isEmpty || currentTrimmed.hasPrefix("```") || isBulletLine(currentTrimmed) {
+                if currentTrimmed.isEmpty
+                    || currentTrimmed.hasPrefix("```")
+                    || isBulletLine(currentTrimmed)
+                    || parseHeadingLine(currentTrimmed) != nil
+                    || parseOrderedListLine(currentTrimmed) != nil
+                    || currentTrimmed.hasPrefix("> ")
+                    || currentTrimmed == "---"
+                    || currentTrimmed == "***"
+                {
                     break
                 }
                 paragraphLines.append(current)
@@ -404,6 +477,23 @@ public enum ADFBuilder {
 
     private static func isBulletLine(_ trimmed: String) -> Bool {
         trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ")
+    }
+
+    private static func parseHeadingLine(_ trimmed: String) -> (Int, String)? {
+        let hashes = trimmed.prefix(while: { $0 == "#" })
+        guard !hashes.isEmpty, hashes.count <= 6 else { return nil }
+        let rest = trimmed.dropFirst(hashes.count)
+        guard rest.hasPrefix(" ") else { return nil }
+        let text = rest.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : (hashes.count, text)
+    }
+
+    private static func parseOrderedListLine(_ trimmed: String) -> String? {
+        let digits = trimmed.prefix(while: { $0.isNumber })
+        guard !digits.isEmpty else { return nil }
+        let rest = trimmed.dropFirst(digits.count)
+        guard rest.hasPrefix(". ") else { return nil }
+        return String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
     }
 
     private static func parseInlineNodes(_ text: String) -> [[String: Any]] {
@@ -474,5 +564,37 @@ public enum ADFBuilder {
         }
 
         return nodes.isEmpty ? [["type": "text", "text": text]] : nodes
+    }
+}
+
+public enum ADFMarkdownSerializer {
+    /// Serializes parsed `RichBlock`s back into clean editable Markdown text.
+    public static func markdown(from blocks: [RichBlock]) -> String {
+        blocks.compactMap(renderBlock).joined(separator: "\n\n")
+    }
+
+    private static func renderBlock(_ block: RichBlock) -> String? {
+        switch block {
+        case .heading(_, let level, let md):
+            let prefix = String(repeating: "#", count: min(max(level, 1), 6))
+            return "\(prefix) \(md)"
+        case .paragraph(_, let md):
+            return md
+        case .bulletList(_, let items):
+            return items.map { "- \($0)" }.joined(separator: "\n")
+        case .orderedList(_, let items):
+            return items.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        case .codeBlock(_, let lang, let code):
+            let header = lang.map { "```\($0)" } ?? "```"
+            return "\(header)\n\(code)\n```"
+        case .blockquote(_, let md):
+            return md.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
+        case .panel(_, _, let nested):
+            return markdown(from: nested)
+        case .rule:
+            return "---"
+        case .table(_, let rows):
+            return rows.map { "| " + $0.joined(separator: " | ") + " |" }.joined(separator: "\n")
+        }
     }
 }

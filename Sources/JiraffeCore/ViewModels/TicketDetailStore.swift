@@ -9,6 +9,7 @@ public final class TicketDetailEntry {
     public var detail: TicketDetail?
     public var isLoading = false
     public var isPostingComment = false
+    public var updatingCommentIDs: Set<String> = []
     public var updatingFieldIDs: Set<String> = []
     public var errorMessage: String?
 
@@ -23,8 +24,10 @@ public final class TicketDetailEntry {
 @Observable
 public final class TicketDetailStore {
     public private(set) var entries: [String: TicketDetailEntry] = [:]
+    public private(set) var currentUserAccountId: String?
 
     private var refreshedKeysThisSession: Set<String> = []
+    private var hasFetchedCurrentUser = false
     private let credentialProvider: CredentialProvider
     private let persistenceStore: PersistenceStore
     private let clientFactory: @Sendable (JiraConfig) -> JiraClient
@@ -69,9 +72,34 @@ public final class TicketDetailStore {
     }
 
     public func loadIfNeeded(key: String, estimationFieldId: String?) async {
+        async let userTask: Void = ensureCurrentUserLoaded()
         let item = entry(for: key)
-        guard !refreshedKeysThisSession.contains(key) && !item.isLoading else { return }
-        await refresh(key: key, estimationFieldId: estimationFieldId)
+        if !refreshedKeysThisSession.contains(key) && !item.isLoading {
+            await refresh(key: key, estimationFieldId: estimationFieldId)
+        }
+        await userTask
+    }
+
+    public func ensureCurrentUserLoaded() async {
+        guard !hasFetchedCurrentUser else { return }
+        hasFetchedCurrentUser = true
+        do {
+            let config = try credentialProvider.resolve()
+            let client = clientFactory(config)
+            let me = try await client.fetchCurrentUser()
+            currentUserAccountId = me.accountId
+        } catch {
+            hasFetchedCurrentUser = false
+        }
+    }
+
+    public func canEditComment(_ comment: TicketComment) -> Bool {
+        guard let myID = currentUserAccountId, !myID.isEmpty,
+              let authorID = comment.author?.accountId, !authorID.isEmpty
+        else {
+            return false
+        }
+        return authorID == myID
     }
 
     public func refresh(key: String, estimationFieldId: String?) async {
@@ -256,6 +284,60 @@ public final class TicketDetailStore {
             return true
         } catch {
             item.errorMessage = "Couldn't post comment on \(key): \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
+    public func updateComment(
+        key: String,
+        commentId: String,
+        text: String
+    ) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let item = entry(for: key)
+        item.updatingCommentIDs.insert(commentId)
+        item.errorMessage = nil
+        defer { item.updatingCommentIDs.remove(commentId) }
+
+        do {
+            let config = try credentialProvider.resolve()
+            let client = clientFactory(config)
+            let updatedComment = try await client.updateComment(
+                issueKey: key,
+                commentId: commentId,
+                text: trimmed
+            )
+            if let existingDetail = item.detail {
+                let replacedComments = existingDetail.comments.map { comment in
+                    comment.id == commentId ? updatedComment : comment
+                }
+                item.detail = TicketDetail(
+                    id: existingDetail.id,
+                    key: existingDetail.key,
+                    summary: existingDetail.summary,
+                    issueTypeName: existingDetail.issueTypeName,
+                    status: existingDetail.status,
+                    priorityName: existingDetail.priorityName,
+                    storyPoints: existingDetail.storyPoints,
+                    assignee: existingDetail.assignee,
+                    reporter: existingDetail.reporter,
+                    labels: existingDetail.labels,
+                    created: existingDetail.created,
+                    updated: updatedComment.updated ?? Date(),
+                    parent: existingDetail.parent,
+                    subtasks: existingDetail.subtasks,
+                    descriptionBlocks: existingDetail.descriptionBlocks,
+                    comments: replacedComments,
+                    dynamicFields: existingDetail.dynamicFields
+                )
+                persistCache()
+            }
+            return true
+        } catch {
+            item.errorMessage = "Couldn't update comment on \(key): \(error.localizedDescription)"
             return false
         }
     }

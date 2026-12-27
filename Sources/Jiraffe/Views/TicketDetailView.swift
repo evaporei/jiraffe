@@ -22,6 +22,9 @@ struct TicketDetailView: View {
     @State private var activeEditorFieldID: String?
     @State private var newCommentText = ""
     @FocusState private var isCommentEditorFocused: Bool
+    @State private var editingCommentID: String?
+    @State private var editingCommentText = ""
+    @FocusState private var isEditCommentFocused: Bool
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -339,28 +342,7 @@ struct TicketDetailView: View {
                         }
                     } else {
                         ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
-                            VStack(alignment: .leading, spacing: metrics.pt(8)) {
-                                HStack(spacing: metrics.pt(8)) {
-                                    AvatarView(assignee: comment.author, size: metrics.pt(22))
-                                    Text(comment.author?.displayName ?? "Unknown")
-                                        .font(metrics.font(12, weight: .semibold))
-                                    if let created = comment.created {
-                                        Text(created.formatted(date: .abbreviated, time: .shortened))
-                                            .font(metrics.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                }
-
-                                if comment.blocks.isEmpty {
-                                    Text("_(Empty comment)_")
-                                        .font(metrics.callout)
-                                        .foregroundStyle(.tertiary)
-                                } else {
-                                    RichBlocksView(blocks: comment.blocks)
-                                        .padding(.leading, metrics.pt(30))
-                                }
-                            }
+                            commentRowView(comment)
 
                             if index < comments.count - 1 {
                                 Divider()
@@ -376,9 +358,156 @@ struct TicketDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func commentRowView(_ comment: TicketComment) -> some View {
+        let isEditingThis = editingCommentID == comment.id
+        let isSavingThis = entry.updatingCommentIDs.contains(comment.id)
+        let isEdited: Bool = {
+            guard let created = comment.created, let updated = comment.updated else { return false }
+            return updated.timeIntervalSince(created) > 5
+        }()
+
+        VStack(alignment: .leading, spacing: metrics.pt(8)) {
+            HStack(spacing: metrics.pt(8)) {
+                AvatarView(assignee: comment.author, size: metrics.pt(22))
+                Text(comment.author?.displayName ?? "Unknown")
+                    .font(metrics.font(12, weight: .semibold))
+                if let created = comment.created {
+                    Text(created.formatted(date: .abbreviated, time: .shortened))
+                        .font(metrics.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if isEdited {
+                    Text("(edited)")
+                        .font(metrics.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+
+                if !isEditingThis && detailStore.canEditComment(comment) {
+                    Button {
+                        beginEditingComment(comment)
+                    } label: {
+                        HStack(spacing: metrics.pt(3)) {
+                            Image(systemName: "square.and.pencil")
+                                .font(metrics.font(10.5, weight: .medium))
+                            Text("Edit")
+                                .font(metrics.caption)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, metrics.pt(6))
+                        .padding(.vertical, metrics.pt(2))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit your comment")
+                }
+            }
+
+            if isEditingThis {
+                let canSave = !editingCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !isSavingThis
+
+                VStack(alignment: .leading, spacing: metrics.pt(8)) {
+                    TextEditor(text: $editingCommentText)
+                        .font(metrics.body)
+                        .scrollContentBackground(.hidden)
+                        .focused($isEditCommentFocused)
+                        .padding(metrics.pt(6))
+                        .frame(minHeight: metrics.pt(76), maxHeight: metrics.pt(220))
+                        .background(
+                            Color(nsColor: .textBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                                .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1.5)
+                        )
+                        .onExitCommand {
+                            cancelEditingComment()
+                        }
+
+                    HStack(spacing: metrics.pt(8)) {
+                        Text("Markdown supported · ⌘↩ to save · Esc to cancel")
+                            .font(metrics.caption2)
+                            .foregroundStyle(.tertiary)
+
+                        Spacer()
+
+                        Button("Cancel") {
+                            cancelEditingComment()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isSavingThis)
+
+                        Button {
+                            saveEditedComment(comment)
+                        } label: {
+                            if isSavingThis {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Saving…")
+                                }
+                            } else {
+                                Text("Save")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!canSave)
+                    }
+                }
+                .padding(.leading, metrics.pt(30))
+            } else if comment.blocks.isEmpty {
+                Text("_(Empty comment)_")
+                    .font(metrics.callout)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, metrics.pt(30))
+            } else {
+                RichBlocksView(blocks: comment.blocks)
+                    .padding(.leading, metrics.pt(30))
+            }
+        }
+        .contextMenu {
+            if detailStore.canEditComment(comment) && !isEditingThis {
+                Button("Edit Comment") {
+                    beginEditingComment(comment)
+                }
+            }
+        }
+    }
+
+    private func beginEditingComment(_ comment: TicketComment) {
+        editingCommentText = ADFMarkdownSerializer.markdown(from: comment.blocks)
+        editingCommentID = comment.id
+        isEditCommentFocused = true
+    }
+
+    private func cancelEditingComment() {
+        editingCommentID = nil
+        editingCommentText = ""
+        isEditCommentFocused = false
+    }
+
+    private func saveEditedComment(_ comment: TicketComment) {
+        let draft = editingCommentText
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task {
+            if await detailStore.updateComment(key: ticketKey, commentId: comment.id, text: draft) {
+                editingCommentID = nil
+                editingCommentText = ""
+                isEditCommentFocused = false
+            }
+        }
+    }
+
     private var commentComposer: some View {
         let canPost = !newCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !entry.isPostingComment
+            && editingCommentID == nil
 
         return VStack(alignment: .leading, spacing: metrics.pt(8)) {
             ZStack(alignment: .topLeading) {

@@ -330,5 +330,11 @@ struct TicketDetailTests {
         } else {
             Issue.record("Expected codeBlock at index 2")
         }
+
+        // Serialize back to editable Markdown for comment editing
+        let serialized = ADFMarkdownSerializer.markdown(from: blocks)
+        #expect(serialized.contains("**staging**"))
+        #expect(serialized.contains("- Checked `en-US`"))
+        #expect(serialized.contains("```rust\nlet ok = true;\n```"))
     }
 }

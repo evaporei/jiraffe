@@ -355,6 +355,14 @@ public struct JiraClient: Sendable {
         }
     }
 
+    public func fetchCurrentUser() async throws -> Assignee {
+        let dto: IssueFieldsDTO.AssigneeDTO = try await get(path: "/rest/api/3/myself")
+        guard let user = IssueDetailFieldsDTO.mapUser(dto) else {
+            throw JiraClientError.decodingError("Missing current user details.")
+        }
+        return user
+    }
+
     public func addComment(issueKey: String, text: String) async throws -> TicketComment {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         let payload: [String: Any] = [
@@ -364,6 +372,25 @@ public struct JiraClient: Sendable {
         let responseData = try await sendRawData(
             method: "POST",
             path: "/rest/api/3/issue/\(encodedKey)/comment",
+            body: body
+        )
+        return try Self.decodeComment(data: responseData)
+    }
+
+    public func updateComment(
+        issueKey: String,
+        commentId: String,
+        text: String
+    ) async throws -> TicketComment {
+        let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
+        let encodedId = commentId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? commentId
+        let payload: [String: Any] = [
+            "body": ADFBuilder.documentObject(from: text)
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let responseData = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)/comment/\(encodedId)",
             body: body
         )
         return try Self.decodeComment(data: responseData)
