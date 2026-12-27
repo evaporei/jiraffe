@@ -16,12 +16,17 @@ struct TicketRowEditCallbacks {
 
 struct TicketRowView: View {
     let ticket: Ticket
+    let currentSectionID: String
+    let moveDestinations: [BacklogSection]
     let isSelected: Bool
     let isUpdating: Bool
+    let isDropTarget: Bool
     let browseURL: URL?
     let editCallbacks: TicketRowEditCallbacks
     let onSelect: () -> Void
     let onOpenTicket: (Ticket) -> Void
+    let onMoveToSection: (String) -> Void
+    let onBeginDrag: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
@@ -251,6 +256,13 @@ struct TicketRowView: View {
                     .frame(width: 3)
             }
         }
+        .overlay(alignment: .top) {
+            if isDropTarget {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.accentColor)
+                    .frame(height: 2)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
@@ -258,6 +270,12 @@ struct TicketRowView: View {
         .onTapGesture {
             onSelect()
         }
+        .modifier(ConditionalDraggableModifier(isEnabled: !isEditingSummary, payload: ticket.key) {
+            dragPreview
+                .onAppear {
+                    onBeginDrag()
+                }
+        })
         .contextMenu {
             Button("Open in Tab") {
                 onOpenTicket(ticket)
@@ -267,6 +285,19 @@ struct TicketRowView: View {
                 openInJira()
             }
             .disabled(browseURL == nil)
+
+            let otherSections = moveDestinations.filter { $0.id != currentSectionID }
+            if !otherSections.isEmpty {
+                Divider()
+
+                Menu("Move to") {
+                    ForEach(otherSections) { destination in
+                        Button(destination.title) {
+                            onMoveToSection(destination.id)
+                        }
+                    }
+                }
+            }
 
             Divider()
 
@@ -298,6 +329,31 @@ struct TicketRowView: View {
                 }
             }
         }
+    }
+
+    private var dragPreview: some View {
+        HStack(spacing: 7) {
+            IssueTypeIconView(
+                issueTypeName: ticket.issueTypeName,
+                size: 14,
+                showsHoverTooltip: false
+            )
+            Text(ticket.key)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Text(ticket.summary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .frame(maxWidth: 280, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1)
+        )
     }
 
     private var inlineSummaryEditor: some View {
@@ -427,6 +483,20 @@ struct TicketRowView: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+}
+
+private struct ConditionalDraggableModifier<Preview: View>: ViewModifier {
+    let isEnabled: Bool
+    let payload: String
+    @ViewBuilder let preview: () -> Preview
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.draggable(payload, preview: preview)
+        } else {
+            content
+        }
     }
 }
 

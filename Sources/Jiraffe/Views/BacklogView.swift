@@ -13,6 +13,7 @@ struct BacklogView: View {
     @Environment(ZoomController.self) private var zoomController
     @State private var isSearchPresented = false
     @State private var hasMounted = false
+    @State private var draggedTicketKey: String?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -196,9 +197,11 @@ struct BacklogView: View {
                             ForEach(viewModel.filteredSections) { section in
                                 SprintSectionView(
                                     section: section,
+                                    allSections: viewModel.snapshot?.sections ?? [],
                                     isExpanded: viewModel.isSectionExpanded(section),
                                     selectedTicketID: viewModel.selectedTicketID,
                                     updatingTicketKeys: viewModel.updatingTicketKeys,
+                                    draggedTicketKey: $draggedTicketKey,
                                     editCallbacks: rowEditCallbacks,
                                     onToggle: { viewModel.toggleSection(section.id) },
                                     browseURLProvider: { ticket in
@@ -207,7 +210,22 @@ struct BacklogView: View {
                                     onSelectTicket: { ticket in
                                         viewModel.selectTicket(ticket.id)
                                     },
-                                    onOpenTicket: onOpenTicket
+                                    onOpenTicket: onOpenTicket,
+                                    onMoveTicket: { ticketKey, destinationSectionID, beforeTicketKey in
+                                        Task {
+                                            if await viewModel.moveTicket(
+                                                key: ticketKey,
+                                                toSectionID: destinationSectionID,
+                                                beforeTicketKey: beforeTicketKey
+                                            ) {
+                                                let destSprint = viewModel.section(forID: destinationSectionID)?.sprint
+                                                ticketDetailStore.applyExternalSprintMove(
+                                                    key: ticketKey,
+                                                    sprint: destSprint
+                                                )
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }

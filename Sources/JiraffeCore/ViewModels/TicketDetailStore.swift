@@ -506,6 +506,18 @@ public final class TicketDetailStore {
         persistCache()
     }
 
+    /// Keeps any open/cached ticket tab's Sprint inspector field in sync after a board drag-and-drop move.
+    public func applyExternalSprintMove(key: String, sprint: Sprint?) {
+        guard let item = entries[key], let detail = item.detail else { return }
+        let updatedFields = detail.dynamicFields.map { field in
+            guard field.isSprintField else { return field }
+            return field.applying(.sprint(sprint))
+        }
+        guard updatedFields != detail.dynamicFields else { return }
+        item.detail = detail.updating(dynamicFields: updatedFields, updated: Date())
+        persistCache()
+    }
+
     private func persistCache() {
         var payload: [String: PersistedTicketCacheEntry] = [:]
         payload.reserveCapacity(entries.count)

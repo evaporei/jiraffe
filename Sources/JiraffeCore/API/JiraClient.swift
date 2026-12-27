@@ -365,6 +365,56 @@ public struct JiraClient: Sendable {
         )
     }
 
+    public func moveIssueToSprint(
+        key: String,
+        sprintId: Int,
+        rankBeforeIssue: String? = nil
+    ) async throws {
+        var payload: [String: Any] = ["issues": [key]]
+        if let rankBeforeIssue, !rankBeforeIssue.isEmpty, rankBeforeIssue != key {
+            payload["rankBeforeIssue"] = rankBeforeIssue
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        do {
+            _ = try await sendRawData(
+                method: "POST",
+                path: "/rest/agile/1.0/sprint/\(sprintId)/issue",
+                body: body
+            )
+        } catch JiraClientError.httpError(let code, _) where code == 400 && rankBeforeIssue != nil {
+            // Some boards/shared sprints disallow ranking during sprint move; retry move without rank.
+            let fallbackBody = try JSONSerialization.data(withJSONObject: ["issues": [key]])
+            _ = try await sendRawData(
+                method: "POST",
+                path: "/rest/agile/1.0/sprint/\(sprintId)/issue",
+                body: fallbackBody
+            )
+        }
+    }
+
+    public func moveIssueToBacklog(key: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["issues": [key]])
+        _ = try await sendRawData(
+            method: "POST",
+            path: "/rest/agile/1.0/backlog/issue",
+            body: body
+        )
+    }
+
+    public func rankIssue(key: String, beforeIssueKey: String) async throws {
+        guard key != beforeIssueKey else { return }
+        let payload: [String: Any] = [
+            "issues": [key],
+            "rankBeforeIssue": beforeIssueKey
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/agile/1.0/issue/rank",
+            body: body
+        )
+    }
+
     public func updateIssueLabels(key: String, labels: [String]) async throws {
         let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
         let payload: [String: Any] = [

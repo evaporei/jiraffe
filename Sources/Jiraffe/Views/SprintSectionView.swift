@@ -3,19 +3,33 @@ import SwiftUI
 
 struct SprintSectionView: View {
     let section: BacklogSection
+    let allSections: [BacklogSection]
     let isExpanded: Bool
     let selectedTicketID: String?
     let updatingTicketKeys: Set<String>
+    @Binding var draggedTicketKey: String?
     let editCallbacks: TicketRowEditCallbacks
     let onToggle: () -> Void
     let browseURLProvider: (Ticket) -> URL?
     let onSelectTicket: (Ticket) -> Void
     let onOpenTicket: (Ticket) -> Void
+    let onMoveTicket: (String, String, String?) -> Void
 
     @Environment(ZoomController.self) private var zoomController
+    @State private var isSectionDropTargeted = false
+    @State private var dropTargetTicketKey: String?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
+    }
+
+    private var isDraggingTicketAlreadyInSection: Bool {
+        guard let draggedTicketKey else { return false }
+        return section.tickets.contains(where: { $0.key == draggedTicketKey })
+    }
+
+    private var showsSectionDropHighlight: Bool {
+        isSectionDropTargeted && dropTargetTicketKey == nil && !isDraggingTicketAlreadyInSection
     }
 
     var body: some View {
@@ -41,13 +55,43 @@ struct SprintSectionView: View {
                         ForEach(Array(section.tickets.enumerated()), id: \.element.id) { index, ticket in
                             TicketRowView(
                                 ticket: ticket,
+                                currentSectionID: section.id,
+                                moveDestinations: allSections,
                                 isSelected: selectedTicketID == ticket.id,
                                 isUpdating: updatingTicketKeys.contains(ticket.key),
+                                isDropTarget: dropTargetTicketKey == ticket.key && draggedTicketKey != ticket.key,
                                 browseURL: browseURLProvider(ticket),
                                 editCallbacks: editCallbacks,
                                 onSelect: { onSelectTicket(ticket) },
-                                onOpenTicket: onOpenTicket
+                                onOpenTicket: onOpenTicket,
+                                onMoveToSection: { destinationID in
+                                    onMoveTicket(ticket.key, destinationID, nil)
+                                },
+                                onBeginDrag: {
+                                    draggedTicketKey = ticket.key
+                                }
                             )
+                            .dropDestination(for: String.self) { items, _ in
+                                defer {
+                                    draggedTicketKey = nil
+                                    dropTargetTicketKey = nil
+                                    isSectionDropTargeted = false
+                                }
+                                guard let sourceKey = items.first,
+                                      TicketKeyParser.isValidTicketKey(sourceKey),
+                                      sourceKey != ticket.key
+                                else {
+                                    return false
+                                }
+                                onMoveTicket(sourceKey, section.id, ticket.key)
+                                return true
+                            } isTargeted: { targeted in
+                                if targeted {
+                                    dropTargetTicketKey = ticket.key
+                                } else if dropTargetTicketKey == ticket.key {
+                                    dropTargetTicketKey = nil
+                                }
+                            }
                             if index < section.tickets.count - 1 {
                                 Divider()
                                     .padding(.leading, metrics.pt(38))
@@ -57,17 +101,39 @@ struct SprintSectionView: View {
                 }
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(
+            showsSectionDropHighlight
+                ? Color.accentColor.opacity(0.08)
+                : Color(nsColor: .controlBackgroundColor)
+        )
         .clipShape(RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
                 .strokeBorder(
-                    section.isActiveSprint
-                        ? Color.accentColor.opacity(0.45)
-                        : Color(nsColor: .separatorColor).opacity(0.6),
-                    lineWidth: 1
+                    showsSectionDropHighlight
+                        ? Color.accentColor
+                        : (section.isActiveSprint
+                            ? Color.accentColor.opacity(0.45)
+                            : Color(nsColor: .separatorColor).opacity(0.6)),
+                    lineWidth: showsSectionDropHighlight ? 2 : 1
                 )
         )
+        .dropDestination(for: String.self) { items, _ in
+            defer {
+                draggedTicketKey = nil
+                dropTargetTicketKey = nil
+                isSectionDropTargeted = false
+            }
+            guard let sourceKey = items.first,
+                  TicketKeyParser.isValidTicketKey(sourceKey)
+            else {
+                return false
+            }
+            onMoveTicket(sourceKey, section.id, nil)
+            return true
+        } isTargeted: { targeted in
+            isSectionDropTargeted = targeted
+        }
     }
 
     private var headerButton: some View {
@@ -113,6 +179,15 @@ struct SprintSectionView: View {
                     .font(metrics.subheadline)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+
+                if showsSectionDropHighlight {
+                    Text("Drop to move here")
+                        .font(metrics.font(10.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, metrics.pt(8))
+                        .padding(.vertical, metrics.pt(2))
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                }
 
                 Spacer(minLength: metrics.pt(12))
 

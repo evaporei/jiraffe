@@ -577,6 +577,101 @@ public final class BacklogViewModel {
     }
 
     /// Syncs edits made inside an open ticket detail tab back into the cached board snapshot immediately.
+    @discardableResult
+    public func moveTicket(
+        key: String,
+        toSectionID destinationSectionID: String,
+        beforeTicketKey: String? = nil
+    ) async -> Bool {
+        guard let previousSnapshot = snapshot else { return false }
+
+        guard let sourceSectionIndex = previousSnapshot.sections.firstIndex(where: { section in
+            section.tickets.contains(where: { $0.key == key })
+        }),
+              let sourceTicketIndex = previousSnapshot.sections[sourceSectionIndex].tickets.firstIndex(where: { $0.key == key }),
+              let destSectionIndex = previousSnapshot.sections.firstIndex(where: { $0.id == destinationSectionID })
+        else {
+            return false
+        }
+
+        let isSameSection = sourceSectionIndex == destSectionIndex
+        if isSameSection && (beforeTicketKey == nil || beforeTicketKey == key) {
+            return false
+        }
+
+        let movingTicket = previousSnapshot.sections[sourceSectionIndex].tickets[sourceTicketIndex]
+        let destSection = previousSnapshot.sections[destSectionIndex]
+
+        // Build updated sections optimistically
+        var newSections = previousSnapshot.sections.map { $0.tickets }
+        newSections[sourceSectionIndex].remove(at: sourceTicketIndex)
+
+        if let beforeTicketKey,
+           let targetIndex = newSections[destSectionIndex].firstIndex(where: { $0.key == beforeTicketKey })
+        {
+            newSections[destSectionIndex].insert(movingTicket, at: targetIndex)
+        } else {
+            newSections[destSectionIndex].append(movingTicket)
+        }
+
+        let rebuiltSections = zip(previousSnapshot.sections, newSections).map { section, tickets in
+            BacklogSection(
+                kind: section.kind,
+                tickets: tickets,
+                boardId: previousSnapshot.board.id
+            )
+        }
+        let updatedSnapshot = BoardSnapshot(
+            board: previousSnapshot.board,
+            estimationFieldId: previousSnapshot.estimationFieldId,
+            sections: rebuiltSections,
+            fetchedAt: previousSnapshot.fetchedAt
+        )
+
+        guard updatedSnapshot != previousSnapshot else { return false }
+
+        errorMessage = nil
+        updatingTicketKeys.insert(key)
+        defer { updatingTicketKeys.remove(key) }
+
+        self.snapshot = updatedSnapshot
+
+        do {
+            let client = try resolvedClient()
+            switch destSection.kind {
+            case .sprint(let sprint):
+                if isSameSection, let beforeTicketKey {
+                    try await client.rankIssue(key: key, beforeIssueKey: beforeTicketKey)
+                } else {
+                    try await client.moveIssueToSprint(
+                        key: key,
+                        sprintId: sprint.id,
+                        rankBeforeIssue: beforeTicketKey
+                    )
+                }
+            case .backlog:
+                if isSameSection, let beforeTicketKey {
+                    try await client.rankIssue(key: key, beforeIssueKey: beforeTicketKey)
+                } else {
+                    try await client.moveIssueToBacklog(key: key)
+                    if let beforeTicketKey {
+                        try? await client.rankIssue(key: key, beforeIssueKey: beforeTicketKey)
+                    }
+                }
+            }
+            persistenceStore.saveBoardSnapshot(updatedSnapshot)
+            return true
+        } catch {
+            self.snapshot = previousSnapshot
+            self.errorMessage = "Couldn't move \(key) to \(destSection.title): \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    public func section(forID sectionID: String) -> BacklogSection? {
+        snapshot?.sections.first(where: { $0.id == sectionID })
+    }
+
     public func applyExternalTicketEdit(
         key: String,
         summary: String? = nil,

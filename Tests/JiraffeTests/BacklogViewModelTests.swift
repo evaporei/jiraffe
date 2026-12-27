@@ -377,4 +377,81 @@ struct BacklogViewModelTests {
         #expect(vm.snapshot?.sections[0].tickets[0].storyPoints == 5)
         #expect(vm.errorMessage?.contains("Transition blocked") == true)
     }
+
+    @Test("Moves tickets optimistically between sprints and backlog, updating points, and rolls back on failure")
+    @MainActor
+    func movesTicketsBetweenSprintsWithRollback() async {
+        final class SwitchableTransport: HTTPTransport, @unchecked Sendable {
+            var shouldFail = false
+            var paths: [String] = []
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                paths.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")")
+                let status = shouldFail ? 500 : 204
+                let data = shouldFail ? Data("{\"errorMessages\":[\"Sprint locked\"]}".utf8) : Data()
+                let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+                return (data, resp)
+            }
+        }
+
+        let transport = SwitchableTransport()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+
+        let sprint1 = Sprint(id: 101, name: "Sprint 1", state: .active, originBoardId: 42)
+        let sprint2 = Sprint(id: 102, name: "Sprint 2", state: .future, originBoardId: 42)
+        let t1 = Ticket(id: "1", key: "DEMO-1", summary: "First", issueTypeName: "Story", status: TicketStatus(name: "In Progress", category: .inProgress), storyPoints: 5)
+        let t2 = Ticket(id: "2", key: "DEMO-2", summary: "Second", issueTypeName: "Bug", status: TicketStatus(name: "To Do", category: .todo), storyPoints: 3)
+        let t3 = Ticket(id: "3", key: "DEMO-3", summary: "Third", issueTypeName: "Task", status: TicketStatus(name: "To Do", category: .todo), storyPoints: 2)
+
+        persistence.saveBoardSnapshot(
+            BoardSnapshot(
+                board: BoardSummary(id: 42, name: "Scrum Board", projectKey: "DEMO"),
+                estimationFieldId: "customfield_10033",
+                sections: [
+                    BacklogSection(kind: .sprint(sprint1), tickets: [t1], boardId: 42),
+                    BacklogSection(kind: .sprint(sprint2), tickets: [t2], boardId: 42),
+                    BacklogSection(kind: .backlog, tickets: [t3], boardId: 42)
+                ]
+            )
+        )
+
+        let dotEnv = tempDir.appendingPathComponent(".env")
+        try? "ATTLASIAN_API_KEY=test-key\n".write(to: dotEnv, atomically: true, encoding: .utf8)
+        let provider = CredentialProvider(
+            defaultDotEnvURL: dotEnv,
+            keychain: InMemoryKeychainStore(token: nil),
+            defaultsSuiteName: "jiraffe.move.test.\(UUID().uuidString)"
+        )
+
+        let vm = BacklogViewModel(
+            credentialProvider: provider,
+            persistenceStore: persistence,
+            clientFactory: { JiraClient(config: $0, transport: transport) }
+        )
+
+        // 1. Move DEMO-1 from Sprint 1 to Sprint 2 before DEMO-2
+        let movedToSprint2 = await vm.moveTicket(key: "DEMO-1", toSectionID: "sprint-102", beforeTicketKey: "DEMO-2")
+        #expect(movedToSprint2)
+        #expect(vm.snapshot?.sections[0].tickets.isEmpty == true)
+        #expect(vm.snapshot?.sections[1].tickets.map(\.key) == ["DEMO-1", "DEMO-2"])
+        #expect(vm.snapshot?.sections[1].pointsSummary.inProgress == 5)
+        #expect(vm.snapshot?.sections[1].pointsSummary.todo == 3)
+        #expect(transport.paths.last == "POST /rest/agile/1.0/sprint/102/issue")
+
+        // 2. Move DEMO-2 from Sprint 2 to Backlog
+        let movedToBacklog = await vm.moveTicket(key: "DEMO-2", toSectionID: "backlog")
+        #expect(movedToBacklog)
+        #expect(vm.snapshot?.sections[1].tickets.map(\.key) == ["DEMO-1"])
+        #expect(vm.snapshot?.sections[2].tickets.map(\.key) == ["DEMO-3", "DEMO-2"])
+        #expect(transport.paths.last == "POST /rest/agile/1.0/backlog/issue")
+
+        // 3. Failure rolls back cleanly
+        transport.shouldFail = true
+        let failedMove = await vm.moveTicket(key: "DEMO-3", toSectionID: "sprint-101")
+        #expect(!failedMove)
+        #expect(vm.snapshot?.sections[0].tickets.isEmpty == true)
+        #expect(vm.snapshot?.sections[2].tickets.map(\.key) == ["DEMO-3", "DEMO-2"])
+        #expect(vm.errorMessage?.contains("Sprint locked") == true)
+    }
 }

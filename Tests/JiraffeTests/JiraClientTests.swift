@@ -552,4 +552,41 @@ struct JiraClientTests {
         #expect(pr.totalReviewerCount == 3)
         #expect(pr.lastUpdated != nil)
     }
+
+    @Test("Sends correct Agile REST payloads when moving issues between sprints, backlog, and ranking")
+    func movesIssuesBetweenSprintsAndBacklog() async throws {
+        final class Recorder: @unchecked Sendable {
+            var requests: [(method: String, path: String, body: [String: Any])] = []
+        }
+        let recorder = Recorder()
+
+        let transport = MockHTTPTransport { request in
+            let body = (request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }) ?? [:]
+            recorder.requests.append((request.httpMethod ?? "", request.url?.path ?? "", body))
+            return (Data(), 204)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        try await client.moveIssueToSprint(key: "DEMO-10", sprintId: 200, rankBeforeIssue: "DEMO-20")
+        try await client.moveIssueToBacklog(key: "DEMO-10")
+        try await client.rankIssue(key: "DEMO-10", beforeIssueKey: "DEMO-11")
+
+        #expect(recorder.requests.count == 3)
+
+        #expect(recorder.requests[0].method == "POST")
+        #expect(recorder.requests[0].path == "/rest/agile/1.0/sprint/200/issue")
+        #expect(recorder.requests[0].body["issues"] as? [String] == ["DEMO-10"])
+        #expect(recorder.requests[0].body["rankBeforeIssue"] as? String == "DEMO-20")
+
+        #expect(recorder.requests[1].method == "POST")
+        #expect(recorder.requests[1].path == "/rest/agile/1.0/backlog/issue")
+        #expect(recorder.requests[1].body["issues"] as? [String] == ["DEMO-10"])
+
+        #expect(recorder.requests[2].method == "PUT")
+        #expect(recorder.requests[2].path == "/rest/agile/1.0/issue/rank")
+        #expect(recorder.requests[2].body["issues"] as? [String] == ["DEMO-10"])
+        #expect(recorder.requests[2].body["rankBeforeIssue"] as? String == "DEMO-11")
+    }
 }
