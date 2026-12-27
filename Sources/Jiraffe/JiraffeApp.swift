@@ -120,6 +120,8 @@ struct JiraffeApp: App {
     @State private var zoomController = ZoomController()
     @State private var showSettingsSheet = false
     @State private var showQuickOpen = false
+    @State private var toastMessage: String?
+    @State private var toastDismissTask: Task<Void, Never>?
 
     var body: some Scene {
         WindowGroup {
@@ -128,7 +130,8 @@ struct JiraffeApp: App {
                 viewModel: viewModel,
                 ticketDetailStore: ticketDetailStore,
                 showSettingsSheet: $showSettingsSheet,
-                showQuickOpen: $showQuickOpen
+                showQuickOpen: $showQuickOpen,
+                toastMessage: toastMessage
             )
             .environment(zoomController)
             .environment(inspectorLayoutStore)
@@ -147,6 +150,11 @@ struct JiraffeApp: App {
                     showQuickOpen = true
                 }
                 .keyboardShortcut("t", modifiers: .command)
+
+                Button("Copy Link") {
+                    copyActiveLink()
+                }
+                .keyboardShortcut("l", modifiers: .command)
             }
             CommandGroup(after: .appSettings) {
                 Button("Settings…") {
@@ -205,6 +213,51 @@ struct JiraffeApp: App {
                     viewModel.collapseAll()
                 }
                 .keyboardShortcut("c", modifiers: [.command, .option])
+            }
+        }
+    }
+
+    @MainActor
+    private func copyActiveLink() {
+        let baseURL = viewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL
+        let urlString: String
+        let confirmation: String
+
+        switch tabStore.selectedTab?.kind {
+        case .ticket(let key):
+            urlString = baseURL.appendingPathComponent("browse").appendingPathComponent(key).absoluteString
+            confirmation = "Copied link for \(key)"
+        case .board(let boardId):
+            if let selectedTicket = viewModel.selectedTicket {
+                urlString = baseURL.appendingPathComponent("browse").appendingPathComponent(selectedTicket.key).absoluteString
+                confirmation = "Copied link for \(selectedTicket.key)"
+            } else {
+                let projectKey = viewModel.snapshot?.board.projectKey ?? "DEMO"
+                urlString = "\(baseURL.absoluteString)/jira/software/c/projects/\(projectKey)/boards/\(boardId)/backlog"
+                confirmation = "Copied board link"
+            }
+        case nil:
+            return
+        }
+
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(urlString, forType: .string)
+
+        showToast(confirmation)
+    }
+
+    @MainActor
+    private func showToast(_ message: String) {
+        toastDismissTask?.cancel()
+        withAnimation(.easeOut(duration: 0.15)) {
+            toastMessage = message
+        }
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) {
+                toastMessage = nil
             }
         }
     }

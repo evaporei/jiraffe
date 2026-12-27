@@ -8,6 +8,7 @@ struct WorkspaceView: View {
     @Bindable var ticketDetailStore: TicketDetailStore
     @Binding var showSettingsSheet: Bool
     @Binding var showQuickOpen: Bool
+    let toastMessage: String?
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
@@ -40,8 +41,32 @@ struct WorkspaceView: View {
                 .zIndex(100)
                 .transition(.opacity)
             }
+            if let toastMessage {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(toastMessage)
+                            .font(.callout.weight(.medium))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 4)
+                    .padding(.bottom, 22)
+                }
+                .allowsHitTesting(false)
+                .zIndex(200)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .animation(.easeOut(duration: 0.12), value: showQuickOpen)
+        .animation(.easeInOut(duration: 0.18), value: toastMessage)
         .sheet(isPresented: $showSettingsSheet) {
             SettingsView(
                 activeConfig: viewModel.activeConfig,

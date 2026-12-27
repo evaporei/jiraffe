@@ -341,6 +341,16 @@ public final class BacklogViewModel {
         selectedTicketID == ticketID
     }
 
+    public var selectedTicket: Ticket? {
+        guard let selectedTicketID else { return nil }
+        for section in snapshot?.sections ?? [] {
+            if let match = section.tickets.first(where: { $0.id == selectedTicketID }) {
+                return match
+            }
+        }
+        return nil
+    }
+
     public func toggleSection(_ sectionID: String) {
         if expandedSectionIDs.contains(sectionID) {
             expandedSectionIDs.remove(sectionID)
