@@ -56,6 +56,92 @@ public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
     }
 }
 
+public struct DynamicFieldOption: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let label: String
+    public let children: [DynamicFieldOption]
+
+    public init(id: String, label: String, children: [DynamicFieldOption] = []) {
+        self.id = id
+        self.label = label
+        self.children = children
+    }
+}
+
+public enum DynamicFieldEditKind: Sendable, Equatable, Codable {
+    case singleOption(isNumericID: Bool)
+    case multiOption
+    case cascadingOption
+    case date
+    case sprint
+    case user
+    case number
+    case text
+    case readOnly
+}
+
+public enum DynamicFieldUpdatePayload: Sendable, Equatable {
+    case singleOption(option: DynamicFieldOption?, isNumericID: Bool)
+    case multiOption(options: [DynamicFieldOption])
+    case cascadingOption(parent: DynamicFieldOption?, child: DynamicFieldOption?)
+    case date(String?)
+    case sprint(Sprint?)
+    case user(Assignee?)
+    case number(Double?)
+    case text(String?)
+
+    public var displayValue: DynamicFieldValue? {
+        switch self {
+        case .singleOption(let option, _):
+            return option.map { .text($0.label) }
+        case .multiOption(let options):
+            return options.isEmpty ? nil : .tags(options.map(\.label))
+        case .cascadingOption(let parent, let child):
+            guard let parent else { return nil }
+            if let child {
+                return .text("\(parent.label) › \(child.label)")
+            }
+            return .text(parent.label)
+        case .date(let iso):
+            guard let iso, !iso.isEmpty else { return nil }
+            return .date(iso)
+        case .sprint(let sprint):
+            return sprint.map { .text($0.name) }
+        case .user(let assignee):
+            return assignee.map { .user($0) }
+        case .number(let num):
+            return num.map { .text(StoryPointsFormatter.format($0)) }
+        case .text(let str):
+            guard let trimmed = str?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return .text(trimmed)
+        }
+    }
+
+    public var updatedSelectedOptionIDs: [String] {
+        switch self {
+        case .singleOption(let option, _):
+            return option.map { [$0.id] } ?? []
+        case .multiOption(let options):
+            return options.map(\.id)
+        case .cascadingOption(let parent, _):
+            return parent.map { [$0.id] } ?? []
+        case .sprint(let sprint):
+            return sprint.map { [String($0.id)] } ?? []
+        case .date, .user, .number, .text:
+            return []
+        }
+    }
+
+    public var updatedSelectedChildOptionID: String? {
+        if case .cascadingOption(_, let child) = self {
+            return child?.id
+        }
+        return nil
+    }
+}
+
 public enum DynamicFieldValue: Sendable, Equatable, Codable {
     case text(String)
     case tags([String])
@@ -75,23 +161,36 @@ public struct DynamicIssueField: Sendable, Equatable, Identifiable, Codable {
     public let value: DynamicFieldValue?
     public let isRichTextField: Bool
     public let isSprintField: Bool
+    public let editKind: DynamicFieldEditKind
+    public let allowedOptions: [DynamicFieldOption]
+    public let selectedOptionIDs: [String]
+    public let selectedChildOptionID: String?
 
     public init(
         id: String,
         name: String,
         value: DynamicFieldValue?,
         isRichTextField: Bool = false,
-        isSprintField: Bool = false
+        isSprintField: Bool = false,
+        editKind: DynamicFieldEditKind = .readOnly,
+        allowedOptions: [DynamicFieldOption] = [],
+        selectedOptionIDs: [String] = [],
+        selectedChildOptionID: String? = nil
     ) {
         self.id = id
         self.name = name
         self.value = value
         self.isRichTextField = isRichTextField
         self.isSprintField = isSprintField
+        self.editKind = editKind
+        self.allowedOptions = allowedOptions
+        self.selectedOptionIDs = selectedOptionIDs
+        self.selectedChildOptionID = selectedChildOptionID
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, value, isRichTextField, isSprintField
+        case editKind, allowedOptions, selectedOptionIDs, selectedChildOptionID
     }
 
     public init(from decoder: Decoder) throws {
@@ -101,10 +200,32 @@ public struct DynamicIssueField: Sendable, Equatable, Identifiable, Codable {
         self.value = try c.decodeIfPresent(DynamicFieldValue.self, forKey: .value)
         self.isRichTextField = try c.decodeIfPresent(Bool.self, forKey: .isRichTextField) ?? false
         self.isSprintField = try c.decodeIfPresent(Bool.self, forKey: .isSprintField) ?? false
+        self.editKind = try c.decodeIfPresent(DynamicFieldEditKind.self, forKey: .editKind) ?? .readOnly
+        self.allowedOptions = try c.decodeIfPresent([DynamicFieldOption].self, forKey: .allowedOptions) ?? []
+        self.selectedOptionIDs = try c.decodeIfPresent([String].self, forKey: .selectedOptionIDs) ?? []
+        self.selectedChildOptionID = try c.decodeIfPresent(String.self, forKey: .selectedChildOptionID)
     }
 
     public var hasValue: Bool {
         value != nil
+    }
+
+    public var isEditable: Bool {
+        editKind != .readOnly
+    }
+
+    public func applying(_ payload: DynamicFieldUpdatePayload) -> DynamicIssueField {
+        DynamicIssueField(
+            id: id,
+            name: name,
+            value: payload.displayValue,
+            isRichTextField: isRichTextField,
+            isSprintField: isSprintField,
+            editKind: editKind,
+            allowedOptions: allowedOptions,
+            selectedOptionIDs: payload.updatedSelectedOptionIDs,
+            selectedChildOptionID: payload.updatedSelectedChildOptionID
+        )
     }
 }
 
@@ -215,5 +336,37 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
 
     public var emptyDynamicFields: [DynamicIssueField] {
         dynamicFields.filter { !$0.hasValue }
+    }
+
+    public func updating(
+        summary: String? = nil,
+        status: TicketStatus? = nil,
+        priorityName: String?? = nil,
+        storyPoints: Double?? = nil,
+        assignee: Assignee?? = nil,
+        reporter: Assignee?? = nil,
+        labels: [String]? = nil,
+        dynamicFields: [DynamicIssueField]? = nil,
+        updated: Date? = nil
+    ) -> TicketDetail {
+        TicketDetail(
+            id: id,
+            key: key,
+            summary: summary ?? self.summary,
+            issueTypeName: issueTypeName,
+            status: status ?? self.status,
+            priorityName: priorityName ?? self.priorityName,
+            storyPoints: storyPoints ?? self.storyPoints,
+            assignee: assignee ?? self.assignee,
+            reporter: reporter ?? self.reporter,
+            labels: labels ?? self.labels,
+            created: created,
+            updated: updated ?? self.updated,
+            parent: parent,
+            subtasks: subtasks,
+            descriptionBlocks: descriptionBlocks,
+            comments: comments,
+            dynamicFields: dynamicFields ?? self.dynamicFields
+        )
     }
 }

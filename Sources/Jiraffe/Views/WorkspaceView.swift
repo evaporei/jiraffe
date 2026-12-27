@@ -92,6 +92,7 @@ struct WorkspaceView: View {
             TicketDetailView(
                 ticketKey: key,
                 detailStore: ticketDetailStore,
+                boardViewModel: viewModel,
                 estimationFieldId: viewModel.snapshot?.estimationFieldId,
                 browseURL: browseURL(forKey: key),
                 onOpenRelatedTicket: { relatedKey, relatedSummary, issueType in

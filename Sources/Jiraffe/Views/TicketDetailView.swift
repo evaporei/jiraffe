@@ -5,6 +5,7 @@ import SwiftUI
 struct TicketDetailView: View {
     let ticketKey: String
     @Bindable var detailStore: TicketDetailStore
+    @Bindable var boardViewModel: BacklogViewModel
     let estimationFieldId: String?
     let browseURL: URL?
     let onOpenRelatedTicket: (String, String?, String) -> Void
@@ -16,6 +17,9 @@ struct TicketDetailView: View {
     @State private var showMoreDetails = false
     @State private var draggedFieldID: String?
     @State private var dropTargetFieldID: String?
+    @State private var showStatusPopover = false
+    @State private var isStatusHovered = false
+    @State private var activeEditorFieldID: String?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -242,6 +246,16 @@ struct TicketDetailView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+
+                    Button {
+                        detailStore.dismissError(for: ticketKey)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Dismiss")
                 }
                 .padding(metrics.pt(12))
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: metrics.pt(8)))
@@ -390,13 +404,57 @@ struct TicketDetailView: View {
                     }
                 }
 
-                // Status stays anchored at the top like Jira's sidebar
+                // Status stays anchored at the top like Jira's sidebar (editable)
                 if let status {
                     VStack(alignment: .leading, spacing: metrics.pt(4)) {
-                        Text("Status")
-                            .font(metrics.font(11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        StatusBadgeView(status: status)
+                        HStack(spacing: metrics.pt(6)) {
+                            Text("Status")
+                                .font(metrics.font(11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            if entry.updatingFieldIDs.contains("status") {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                        }
+
+                        Button {
+                            showStatusPopover = true
+                        } label: {
+                            HStack(spacing: metrics.pt(5)) {
+                                StatusBadgeView(status: status)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(metrics.font(9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .opacity(isStatusHovered || showStatusPopover ? 1 : 0.45)
+                            }
+                            .padding(.vertical, metrics.pt(2))
+                            .padding(.horizontal, metrics.pt(3))
+                            .background(
+                                (isStatusHovered || showStatusPopover) ? Color.primary.opacity(0.06) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: metrics.pt(6))
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isStatusHovered = $0 }
+                        .popover(isPresented: $showStatusPopover, arrowEdge: .leading) {
+                            StatusEditorPopover(
+                                currentStatusName: status.name,
+                                fetchTransitions: {
+                                    try await boardViewModel.fetchTransitions(for: ticketKey)
+                                },
+                                onSelect: { transition in
+                                    Task {
+                                        if await detailStore.updateStatus(key: ticketKey, transition: transition) {
+                                            boardViewModel.applyExternalTicketEdit(
+                                                key: ticketKey,
+                                                status: transition.toStatus
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                     Divider()
                 }
@@ -404,35 +462,15 @@ struct TicketDetailView: View {
                 // 1. Pinned fields (always visible in user's exact drag/menu order, even when empty)
                 VStack(alignment: .leading, spacing: metrics.pt(6)) {
                     ForEach(Array(partitioned.pinned.enumerated()), id: \.element.id) { index, field in
-                        InspectorFieldRowView(
+                        inspectorFieldRow(
                             field: field,
                             isPinned: true,
                             canMoveUp: index > 0,
                             canMoveDown: index < partitioned.pinned.count - 1,
                             isDropTarget: dropTargetFieldID == field.id && draggedFieldID != field.id,
-                            onPinToggle: {
-                                inspectorLayoutStore.unpin(field.id, availableFields: descriptors)
-                            },
-                            onMoveUp: {
-                                inspectorLayoutStore.moveUp(
-                                    field.id,
-                                    visiblePinnedIDs: visiblePinnedIDs,
-                                    availableFields: descriptors
-                                )
-                            },
-                            onMoveDown: {
-                                inspectorLayoutStore.moveDown(
-                                    field.id,
-                                    visiblePinnedIDs: visiblePinnedIDs,
-                                    availableFields: descriptors
-                                )
-                            },
-                            onMoveToTop: {
-                                inspectorLayoutStore.moveToTop(field.id, availableFields: descriptors)
-                            }
-                        ) {
-                            inspectorValueView(for: field)
-                        }
+                            descriptors: descriptors,
+                            visiblePinnedIDs: visiblePinnedIDs
+                        )
                         .draggable(field.id) {
                             Text(field.name)
                                 .font(metrics.caption.weight(.semibold))
@@ -465,28 +503,20 @@ struct TicketDetailView: View {
                     }
                 }
 
-                // 2. Other populated (unpinned) fields — visible with one-click Pin
+                // 2. Other populated (unpinned) fields — visible with one-click Pin & Edit
                 if !partitioned.otherPopulated.isEmpty {
                     Divider()
                     VStack(alignment: .leading, spacing: metrics.pt(6)) {
                         ForEach(partitioned.otherPopulated) { field in
-                            InspectorFieldRowView(
+                            inspectorFieldRow(
                                 field: field,
                                 isPinned: false,
                                 canMoveUp: false,
                                 canMoveDown: false,
                                 isDropTarget: false,
-                                onPinToggle: {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        inspectorLayoutStore.pin(field.id, availableFields: descriptors)
-                                    }
-                                },
-                                onMoveUp: {},
-                                onMoveDown: {},
-                                onMoveToTop: {}
-                            ) {
-                                inspectorValueView(for: field)
-                            }
+                                descriptors: descriptors,
+                                visiblePinnedIDs: visiblePinnedIDs
+                            )
                         }
                     }
                 }
@@ -524,25 +554,15 @@ struct TicketDetailView: View {
                     if showMoreDetails {
                         VStack(alignment: .leading, spacing: metrics.pt(6)) {
                             ForEach(partitioned.moreEmpty) { field in
-                                InspectorFieldRowView(
+                                inspectorFieldRow(
                                     field: field,
                                     isPinned: false,
                                     canMoveUp: false,
                                     canMoveDown: false,
                                     isDropTarget: false,
-                                    onPinToggle: {
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            inspectorLayoutStore.pin(field.id, availableFields: descriptors)
-                                        }
-                                    },
-                                    onMoveUp: {},
-                                    onMoveDown: {},
-                                    onMoveToTop: {}
-                                ) {
-                                    Text("None")
-                                        .font(metrics.callout)
-                                        .foregroundStyle(.tertiary)
-                                }
+                                    descriptors: descriptors,
+                                    visiblePinnedIDs: visiblePinnedIDs
+                                )
                             }
                         }
                     }
@@ -572,6 +592,329 @@ struct TicketDetailView: View {
                 RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
             )
+        }
+    }
+
+    private func isFieldEditable(_ field: InspectorFieldDescriptor) -> Bool {
+        switch field.id {
+        case InspectorBuiltinFieldID.priority,
+             InspectorBuiltinFieldID.labels,
+             InspectorBuiltinFieldID.assignee,
+             InspectorBuiltinFieldID.reporter,
+             InspectorBuiltinFieldID.storyPoints:
+            return true
+        default:
+            return dynamicFieldsByID[field.id]?.isEditable == true
+        }
+    }
+
+    private func inspectorFieldRow(
+        field: InspectorFieldDescriptor,
+        isPinned: Bool,
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        isDropTarget: Bool,
+        descriptors: [InspectorFieldDescriptor],
+        visiblePinnedIDs: [String]
+    ) -> some View {
+        let editable = isFieldEditable(field)
+        let isPresentingBinding = Binding<Bool>(
+            get: { activeEditorFieldID == field.id },
+            set: { isPresented in
+                if !isPresented && activeEditorFieldID == field.id {
+                    activeEditorFieldID = nil
+                }
+            }
+        )
+
+        return InspectorFieldRowView(
+            field: field,
+            isPinned: isPinned,
+            isEditable: editable,
+            isUpdating: entry.updatingFieldIDs.contains(field.id),
+            canMoveUp: canMoveUp,
+            canMoveDown: canMoveDown,
+            isDropTarget: isDropTarget,
+            onEdit: editable ? { activeEditorFieldID = field.id } : nil,
+            onPinToggle: {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    if isPinned {
+                        inspectorLayoutStore.unpin(field.id, availableFields: descriptors)
+                    } else {
+                        inspectorLayoutStore.pin(field.id, availableFields: descriptors)
+                    }
+                }
+            },
+            onMoveUp: {
+                inspectorLayoutStore.moveUp(
+                    field.id,
+                    visiblePinnedIDs: visiblePinnedIDs,
+                    availableFields: descriptors
+                )
+            },
+            onMoveDown: {
+                inspectorLayoutStore.moveDown(
+                    field.id,
+                    visiblePinnedIDs: visiblePinnedIDs,
+                    availableFields: descriptors
+                )
+            },
+            onMoveToTop: {
+                inspectorLayoutStore.moveToTop(field.id, availableFields: descriptors)
+            }
+        ) {
+            inspectorValueView(for: field)
+        }
+        .popover(isPresented: isPresentingBinding, arrowEdge: .leading) {
+            editorPopover(for: field)
+        }
+    }
+
+    @ViewBuilder
+    private func editorPopover(for field: InspectorFieldDescriptor) -> some View {
+        let boardAssignees = boardViewModel.availableAssignees.map(\.assignee)
+        let resolvedEstimationField = estimationFieldId ?? JiraClient.fallbackEstimationFieldId
+
+        switch field.id {
+        case InspectorBuiltinFieldID.priority:
+            PriorityEditorPopover(
+                currentPriorityName: priorityName,
+                priorities: boardViewModel.availablePriorities,
+                onSelect: { priority in
+                    Task {
+                        if await detailStore.updatePriority(key: ticketKey, priority: priority) {
+                            boardViewModel.applyExternalTicketEdit(
+                                key: ticketKey,
+                                priorityName: .some(priority.name)
+                            )
+                        }
+                    }
+                }
+            )
+
+        case InspectorBuiltinFieldID.labels:
+            LabelsEditorPopover(
+                currentLabels: labels,
+                onSave: { newLabels in
+                    Task {
+                        await detailStore.updateLabels(key: ticketKey, labels: newLabels)
+                    }
+                }
+            )
+
+        case InspectorBuiltinFieldID.assignee:
+            AssigneeEditorPopover(
+                currentAssignee: assignee,
+                boardAssignees: boardAssignees,
+                searchRemoteUsers: { query in
+                    try await boardViewModel.searchAssignableUsers(query: query)
+                },
+                onSelect: { person in
+                    Task {
+                        if await detailStore.updateAssignee(key: ticketKey, assignee: person) {
+                            boardViewModel.applyExternalTicketEdit(
+                                key: ticketKey,
+                                assignee: .some(person)
+                            )
+                        }
+                    }
+                }
+            )
+
+        case InspectorBuiltinFieldID.reporter:
+            AssigneeEditorPopover(
+                currentAssignee: reporter,
+                boardAssignees: boardAssignees,
+                searchRemoteUsers: { query in
+                    try await boardViewModel.searchAssignableUsers(query: query)
+                },
+                onSelect: { person in
+                    Task {
+                        await detailStore.updateReporter(key: ticketKey, reporter: person)
+                    }
+                }
+            )
+
+        case InspectorBuiltinFieldID.storyPoints:
+            StoryPointsEditorPopover(
+                currentPoints: entry.detail?.storyPoints ?? entry.preview?.storyPoints,
+                onSave: { points in
+                    Task {
+                        if await detailStore.updateStoryPoints(
+                            key: ticketKey,
+                            points: points,
+                            estimationFieldId: resolvedEstimationField
+                        ) {
+                            boardViewModel.applyExternalTicketEdit(
+                                key: ticketKey,
+                                storyPoints: .some(points)
+                            )
+                        }
+                    }
+                }
+            )
+
+        default:
+            if let dynamicField = dynamicFieldsByID[field.id] {
+                dynamicEditorPopover(for: dynamicField, boardAssignees: boardAssignees)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dynamicEditorPopover(
+        for field: DynamicIssueField,
+        boardAssignees: [Assignee]
+    ) -> some View {
+        switch field.editKind {
+        case .singleOption(let isNumericID):
+            SingleOptionEditorPopover(
+                title: field.name,
+                options: field.allowedOptions,
+                selectedID: field.selectedOptionIDs.first,
+                onSelect: { chosen in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .singleOption(option: chosen, isNumericID: isNumericID)
+                        )
+                    }
+                }
+            )
+
+        case .multiOption:
+            MultiOptionEditorPopover(
+                title: field.name,
+                options: field.allowedOptions,
+                initialSelectedIDs: field.selectedOptionIDs,
+                onSave: { chosen in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .multiOption(options: chosen)
+                        )
+                    }
+                }
+            )
+
+        case .cascadingOption:
+            CascadingOptionEditorPopover(
+                title: field.name,
+                options: field.allowedOptions,
+                initialParentID: field.selectedOptionIDs.first,
+                initialChildID: field.selectedChildOptionID,
+                onSave: { parent, child in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .cascadingOption(parent: parent, child: child)
+                        )
+                    }
+                }
+            )
+
+        case .date:
+            let currentISO: String? = {
+                if case .date(let iso) = field.value { return iso }
+                return nil
+            }()
+            DateFieldEditorPopover(
+                title: field.name,
+                currentISODate: currentISO,
+                onSave: { newISO in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .date(newISO)
+                        )
+                    }
+                }
+            )
+
+        case .sprint:
+            let currentSprintID = field.selectedOptionIDs.first.flatMap(Int.init)
+            SprintEditorPopover(
+                currentSprintID: currentSprintID,
+                sprints: boardViewModel.availableSprints,
+                onSelect: { sprint in
+                    Task {
+                        if await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .sprint(sprint)
+                        ) {
+                            await boardViewModel.refresh()
+                        }
+                    }
+                }
+            )
+
+        case .user:
+            let currentUser: Assignee? = {
+                if case .user(let u) = field.value { return u }
+                return nil
+            }()
+            AssigneeEditorPopover(
+                currentAssignee: currentUser,
+                boardAssignees: boardAssignees,
+                searchRemoteUsers: { query in
+                    try await boardViewModel.searchAssignableUsers(query: query)
+                },
+                onSelect: { person in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .user(person)
+                        )
+                    }
+                }
+            )
+
+        case .number:
+            let currentText: String? = {
+                if case .text(let s) = field.value { return s }
+                return nil
+            }()
+            NumberFieldEditorPopover(
+                title: field.name,
+                currentText: currentText,
+                onSave: { num in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .number(num)
+                        )
+                    }
+                }
+            )
+
+        case .text:
+            let currentText: String? = {
+                if case .text(let s) = field.value { return s }
+                return nil
+            }()
+            TextFieldEditorPopover(
+                title: field.name,
+                currentText: currentText,
+                onSave: { str in
+                    Task {
+                        await detailStore.updateDynamicField(
+                            key: ticketKey,
+                            fieldID: field.id,
+                            payload: .text(str)
+                        )
+                    }
+                }
+            )
+
+        case .readOnly:
+            EmptyView()
         }
     }
 
@@ -707,9 +1050,12 @@ struct TicketDetailView: View {
 private struct InspectorFieldRowView<ValueContent: View>: View {
     let field: InspectorFieldDescriptor
     let isPinned: Bool
+    let isEditable: Bool
+    let isUpdating: Bool
     let canMoveUp: Bool
     let canMoveDown: Bool
     let isDropTarget: Bool
+    let onEdit: (() -> Void)?
     let onPinToggle: () -> Void
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
@@ -731,6 +1077,11 @@ private struct InspectorFieldRowView<ValueContent: View>: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
+                if isUpdating {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
                 Spacer(minLength: 4)
 
                 if isHovered {
@@ -742,6 +1093,10 @@ private struct InspectorFieldRowView<ValueContent: View>: View {
                                 .help("Drag to reorder")
 
                             Menu {
+                                if let onEdit {
+                                    Button("Edit \(field.name)…", action: onEdit)
+                                    Divider()
+                                }
                                 Button("Move Up", action: onMoveUp)
                                     .disabled(!canMoveUp)
                                 Button("Move Down", action: onMoveDown)
@@ -776,7 +1131,25 @@ private struct InspectorFieldRowView<ValueContent: View>: View {
                 }
             }
 
-            valueContent()
+            if let onEdit {
+                Button(action: onEdit) {
+                    HStack(spacing: metrics.pt(6)) {
+                        valueContent()
+                        Spacer(minLength: 0)
+                        if isHovered {
+                            Image(systemName: "pencil")
+                                .font(metrics.font(9.5, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Click to edit \(field.name)")
+            } else {
+                valueContent()
+            }
         }
         .padding(.horizontal, metrics.pt(6))
         .padding(.vertical, metrics.pt(4))
@@ -795,6 +1168,10 @@ private struct InspectorFieldRowView<ValueContent: View>: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .contextMenu {
+            if let onEdit {
+                Button("Edit \(field.name)…", action: onEdit)
+                Divider()
+            }
             if isPinned {
                 Button("Move Up", action: onMoveUp)
                     .disabled(!canMoveUp)

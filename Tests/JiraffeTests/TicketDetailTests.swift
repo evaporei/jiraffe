@@ -252,4 +252,37 @@ struct TicketDetailTests {
         #expect(detail.emptyDynamicFields.map(\.name) == ["Actual End Date"])
         #expect(detail.populatedInspectorFields.count == 7)
     }
+
+    @Test("Builds exact Jira REST v3 JSON payloads for every dynamic field type")
+    func buildsDynamicFieldPayloads() {
+        let opt = DynamicFieldOption(id: "25157", label: "Platform Core")
+        let singleDict = JiraClient.jsonValue(for: .singleOption(option: opt, isNumericID: false)) as? [String: String]
+        #expect(singleDict?["id"] == "25157")
+
+        let tempoOpt = DynamicFieldOption(id: "66", label: "Implementation Services")
+        #expect(JiraClient.jsonValue(for: .singleOption(option: tempoOpt, isNumericID: true)) as? Int == 66)
+        #expect(JiraClient.jsonValue(for: .singleOption(option: nil, isNumericID: false)) is NSNull)
+
+        let multi = JiraClient.jsonValue(for: .multiOption(options: [opt])) as? [[String: String]]
+        #expect(multi?.count == 1 && multi?[0]["id"] == "25157")
+
+        let child = DynamicFieldOption(id: "26900", label: "Feature")
+        let cascading = JiraClient.jsonValue(for: .cascadingOption(parent: opt, child: child)) as? [String: Any]
+        #expect(cascading?["id"] as? String == "25157")
+        #expect((cascading?["child"] as? [String: String])?["id"] == "26900")
+
+        #expect(JiraClient.jsonValue(for: .date("2026-12-23")) as? String == "2026-12-23")
+        #expect(JiraClient.jsonValue(for: .date(nil)) is NSNull)
+
+        let sprint = Sprint(id: 8322, name: "Sprint 26.5.5", state: .future)
+        #expect(JiraClient.jsonValue(for: .sprint(sprint)) as? Int == 8322)
+        #expect(JiraClient.jsonValue(for: .sprint(nil)) is NSNull)
+
+        let user = Assignee(accountId: "acc-9", displayName: "Bob Chen")
+        #expect((JiraClient.jsonValue(for: .user(user)) as? [String: String])?["accountId"] == "acc-9")
+        #expect(JiraClient.jsonValue(for: .user(nil)) is NSNull)
+
+        #expect(JiraClient.jsonValue(for: .number(3.5)) as? Double == 3.5)
+        #expect(JiraClient.jsonValue(for: .text("https://docs.example.com")) as? String == "https://docs.example.com")
+    }
 }

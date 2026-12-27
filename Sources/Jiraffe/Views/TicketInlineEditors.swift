@@ -375,7 +375,7 @@ struct AssigneeEditorPopover: View {
     }
 }
 
-private struct PopoverOptionRow<Content: View>: View {
+struct PopoverOptionRow<Content: View>: View {
     let isSelected: Bool
     @ViewBuilder let content: () -> Content
     let action: () -> Void

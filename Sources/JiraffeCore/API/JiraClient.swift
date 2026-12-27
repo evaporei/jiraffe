@@ -232,6 +232,98 @@ public struct JiraClient: Sendable {
         )
     }
 
+    public func updateIssueLabels(key: String, labels: [String]) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let payload: [String: Any] = [
+            "fields": [
+                "labels": labels
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
+    public func updateIssueReporter(key: String, accountId: String?) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let value: Any = accountId.map { ["accountId": $0] } ?? NSNull()
+        let payload: [String: Any] = [
+            "fields": [
+                "reporter": value
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
+    public func updateIssueDynamicField(
+        key: String,
+        fieldId: String,
+        payload: DynamicFieldUpdatePayload
+    ) async throws {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        let fieldValue = Self.jsonValue(for: payload)
+        let requestObject: [String: Any] = [
+            "fields": [
+                fieldId: fieldValue
+            ]
+        ]
+        let body = try JSONSerialization.data(withJSONObject: requestObject)
+        _ = try await sendRawData(
+            method: "PUT",
+            path: "/rest/api/3/issue/\(encodedKey)",
+            body: body
+        )
+    }
+
+    static func jsonValue(for payload: DynamicFieldUpdatePayload) -> Any {
+        switch payload {
+        case .singleOption(let option, let isNumericID):
+            guard let option else { return NSNull() }
+            if isNumericID, let intID = Int(option.id) {
+                return intID
+            }
+            return ["id": option.id]
+
+        case .multiOption(let options):
+            return options.map { ["id": $0.id] }
+
+        case .cascadingOption(let parent, let child):
+            guard let parent else { return NSNull() }
+            if let child {
+                return ["id": parent.id, "child": ["id": child.id]]
+            }
+            return ["id": parent.id]
+
+        case .date(let iso):
+            guard let iso, !iso.isEmpty else { return NSNull() }
+            return iso
+
+        case .sprint(let sprint):
+            return sprint?.id ?? NSNull()
+
+        case .user(let assignee):
+            guard let accountId = assignee?.accountId, !accountId.isEmpty else { return NSNull() }
+            return ["accountId": accountId]
+
+        case .number(let num):
+            return num ?? NSNull()
+
+        case .text(let str):
+            guard let trimmed = str?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return NSNull()
+            }
+            return trimmed
+        }
+    }
+
     public func searchAssignableUsers(
         projectKey: String,
         query: String = "",
@@ -553,6 +645,7 @@ public struct JiraClient: Sendable {
 
             let schema = meta["schema"] as? [String: Any]
             let schemaType = schema?["type"] as? String ?? ""
+            let schemaItems = schema?["items"] as? String ?? ""
             let schemaCustom = schema?["custom"] as? String ?? ""
 
             // Avoid duplicating Epic Link when Parent is already rendered in the header.
@@ -561,6 +654,7 @@ public struct JiraClient: Sendable {
             }
 
             let isRichTextField = schemaCustom.hasSuffix("textarea")
+            let isSprintField = schemaCustom.hasSuffix("gh-sprint")
             let rawValue = rawValues[fieldId]
             let parsedValue = parseDynamicFieldValue(
                 rawValue: rawValue,
@@ -569,13 +663,34 @@ public struct JiraClient: Sendable {
                 schemaCustom: schemaCustom
             )
 
+            let operations = (meta["operations"] as? [String]) ?? []
+            let allowedRaw = (meta["allowedValues"] as? [Any]) ?? []
+            let allowedOptions = parseAllowedOptions(from: allowedRaw)
+            let editKind = resolveEditKind(
+                schemaType: schemaType,
+                schemaItems: schemaItems,
+                schemaCustom: schemaCustom,
+                isRichTextField: isRichTextField,
+                operations: operations,
+                allowedRaw: allowedRaw,
+                allowedOptions: allowedOptions
+            )
+            let (selectedIDs, selectedChildID) = extractSelectedOptionIDs(
+                rawValue: rawValue,
+                isSprintField: isSprintField
+            )
+
             collected.append(
                 DynamicIssueField(
                     id: fieldId,
                     name: displayName,
                     value: parsedValue,
                     isRichTextField: isRichTextField || (parsedValue?.isRichText == true),
-                    isSprintField: schemaCustom.hasSuffix("gh-sprint")
+                    isSprintField: isSprintField,
+                    editKind: editKind,
+                    allowedOptions: allowedOptions,
+                    selectedOptionIDs: selectedIDs,
+                    selectedChildOptionID: selectedChildID
                 )
             )
         }
@@ -583,6 +698,115 @@ public struct JiraClient: Sendable {
         return collected.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+    }
+
+    private static func resolveEditKind(
+        schemaType: String,
+        schemaItems: String,
+        schemaCustom: String,
+        isRichTextField: Bool,
+        operations: [String],
+        allowedRaw: [Any],
+        allowedOptions: [DynamicFieldOption]
+    ) -> DynamicFieldEditKind {
+        guard operations.isEmpty || operations.contains("set") || operations.contains("add") else {
+            return .readOnly
+        }
+        if schemaCustom.hasSuffix("gh-sprint") {
+            return .sprint
+        }
+        if isRichTextField || schemaType == "timetracking" {
+            return .readOnly
+        }
+        switch schemaType {
+        case "date":
+            return .date
+        case "user":
+            return .user
+        case "number":
+            return .number
+        case "option-with-child":
+            return allowedOptions.isEmpty ? .readOnly : .cascadingOption
+        case "option", "option2":
+            guard !allowedOptions.isEmpty else { return .readOnly }
+            let isNumeric = schemaType == "option2" || Self.firstOptionHasNumericID(allowedRaw)
+            return .singleOption(isNumericID: isNumeric)
+        case "array":
+            if ["option", "component", "version"].contains(schemaItems), !allowedOptions.isEmpty {
+                return .multiOption
+            }
+            return .readOnly
+        case "string":
+            return .text
+        default:
+            return .readOnly
+        }
+    }
+
+    private static func firstOptionHasNumericID(_ allowedRaw: [Any]) -> Bool {
+        guard let first = allowedRaw.first as? [String: Any],
+              let idValue = first["id"]
+        else {
+            return false
+        }
+        return idValue is Int || (idValue is NSNumber && !(idValue is String))
+    }
+
+    private static func parseAllowedOptions(from rawArray: [Any]) -> [DynamicFieldOption] {
+        var options: [DynamicFieldOption] = []
+        for element in rawArray {
+            guard let dict = element as? [String: Any] else { continue }
+            if (dict["archived"] as? Bool) == true { continue }
+            let idString: String?
+            if let s = dict["id"] as? String, !s.isEmpty {
+                idString = s
+            } else if let n = dict["id"] as? NSNumber {
+                idString = n.stringValue
+            } else {
+                idString = nil
+            }
+            let label = (dict["value"] as? String) ?? (dict["name"] as? String)
+            guard let idString, let label, !label.isEmpty else { continue }
+            let children = (dict["children"] as? [Any]).map(parseAllowedOptions(from:)) ?? []
+            options.append(DynamicFieldOption(id: idString, label: label, children: children))
+        }
+        return options
+    }
+
+    private static func extractSelectedOptionIDs(
+        rawValue: Any?,
+        isSprintField: Bool
+    ) -> ([String], String?) {
+        guard let rawValue, !(rawValue is NSNull) else { return ([], nil) }
+
+        func idString(from dict: [String: Any]) -> String? {
+            if let s = dict["id"] as? String, !s.isEmpty { return s }
+            if let n = dict["id"] as? NSNumber { return n.stringValue }
+            return nil
+        }
+
+        if let dict = rawValue as? [String: Any] {
+            let parentID = idString(from: dict)
+            let childID = (dict["child"] as? [String: Any]).flatMap(idString(from:))
+            return (parentID.map { [$0] } ?? [], childID)
+        }
+
+        if let arr = rawValue as? [Any] {
+            if isSprintField {
+                let dicts = arr.compactMap { $0 as? [String: Any] }
+                let preferred = dicts.first(where: { ($0["state"] as? String)?.lowercased() == "active" })
+                    ?? dicts.first(where: { ($0["state"] as? String)?.lowercased() == "future" })
+                    ?? dicts.last
+                if let preferred, let sid = idString(from: preferred) {
+                    return ([sid], nil)
+                }
+                return ([], nil)
+            }
+            let ids = arr.compactMap { ($0 as? [String: Any]).flatMap(idString(from:)) }
+            return (ids, nil)
+        }
+
+        return ([], nil)
     }
 
     private static func parseDynamicFieldValue(

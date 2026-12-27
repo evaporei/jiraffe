@@ -511,6 +511,33 @@ public final class BacklogViewModel {
         )
     }
 
+    public var availableSprints: [Sprint] {
+        guard let snapshot else { return [] }
+        return snapshot.sections.compactMap(\.sprint)
+    }
+
+    /// Syncs edits made inside an open ticket detail tab back into the cached board snapshot immediately.
+    public func applyExternalTicketEdit(
+        key: String,
+        status: TicketStatus? = nil,
+        priorityName: String?? = nil,
+        storyPoints: Double?? = nil,
+        assignee: Assignee?? = nil
+    ) {
+        guard let currentSnapshot = snapshot else { return }
+        let updated = Self.replacingTicket(in: currentSnapshot, key: key) { ticket in
+            ticket.updating(
+                status: status,
+                priorityName: priorityName,
+                storyPoints: storyPoints,
+                assignee: assignee
+            )
+        }
+        guard updated != currentSnapshot else { return }
+        self.snapshot = updated
+        persistenceStore.saveBoardSnapshot(updated)
+    }
+
     public func dismissError() {
         errorMessage = nil
     }

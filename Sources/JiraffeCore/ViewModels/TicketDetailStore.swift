@@ -8,6 +8,7 @@ public final class TicketDetailEntry {
     public var preview: Ticket?
     public var detail: TicketDetail?
     public var isLoading = false
+    public var updatingFieldIDs: Set<String> = []
     public var errorMessage: String?
 
     public init(key: String, preview: Ticket? = nil, detail: TicketDetail? = nil) {
@@ -96,6 +97,183 @@ public final class TicketDetailStore {
         entries.removeValue(forKey: key)
         refreshedKeysThisSession.remove(key)
         persistCache()
+    }
+
+    public func dismissError(for key: String) {
+        entries[key]?.errorMessage = nil
+    }
+
+    // MARK: - Inspector Field Mutations
+
+    @discardableResult
+    public func updateStatus(
+        key: String,
+        transition: JiraTransition
+    ) async -> Bool {
+        await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: "status",
+            transformPreview: { $0.updating(status: transition.toStatus) },
+            transformDetail: { $0.updating(status: transition.toStatus, updated: Date()) },
+            remoteUpdate: { client in
+                try await client.transitionIssue(key: key, transitionId: transition.id)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updatePriority(
+        key: String,
+        priority: JiraPriorityOption
+    ) async -> Bool {
+        await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: InspectorBuiltinFieldID.priority,
+            transformPreview: { $0.updating(priorityName: .some(priority.name)) },
+            transformDetail: { $0.updating(priorityName: .some(priority.name), updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssuePriority(key: key, priority: priority)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateStoryPoints(
+        key: String,
+        points: Double?,
+        estimationFieldId: String
+    ) async -> Bool {
+        await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: InspectorBuiltinFieldID.storyPoints,
+            transformPreview: { $0.updating(storyPoints: .some(points)) },
+            transformDetail: { $0.updating(storyPoints: .some(points), updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssueStoryPoints(
+                    key: key,
+                    points: points,
+                    estimationFieldId: estimationFieldId
+                )
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateAssignee(
+        key: String,
+        assignee: Assignee?
+    ) async -> Bool {
+        await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: InspectorBuiltinFieldID.assignee,
+            transformPreview: { $0.updating(assignee: .some(assignee)) },
+            transformDetail: { $0.updating(assignee: .some(assignee), updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssueAssignee(key: key, accountId: assignee?.accountId)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateReporter(
+        key: String,
+        reporter: Assignee?
+    ) async -> Bool {
+        await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: InspectorBuiltinFieldID.reporter,
+            transformPreview: { $0 },
+            transformDetail: { $0.updating(reporter: .some(reporter), updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssueReporter(key: key, accountId: reporter?.accountId)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateLabels(
+        key: String,
+        labels: [String]
+    ) async -> Bool {
+        let cleaned = Array(
+            NSOrderedSet(
+                array: labels
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+        ) as? [String] ?? []
+
+        return await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: InspectorBuiltinFieldID.labels,
+            transformPreview: { $0 },
+            transformDetail: { $0.updating(labels: cleaned, updated: Date()) },
+            remoteUpdate: { client in
+                try await client.updateIssueLabels(key: key, labels: cleaned)
+            }
+        )
+    }
+
+    @discardableResult
+    public func updateDynamicField(
+        key: String,
+        fieldID: String,
+        payload: DynamicFieldUpdatePayload
+    ) async -> Bool {
+        await performOptimisticDetailUpdate(
+            key: key,
+            fieldID: fieldID,
+            transformPreview: { $0 },
+            transformDetail: { detail in
+                let updatedFields = detail.dynamicFields.map { field in
+                    field.id == fieldID ? field.applying(payload) : field
+                }
+                return detail.updating(dynamicFields: updatedFields, updated: Date())
+            },
+            remoteUpdate: { client in
+                try await client.updateIssueDynamicField(
+                    key: key,
+                    fieldId: fieldID,
+                    payload: payload
+                )
+            }
+        )
+    }
+
+    private func performOptimisticDetailUpdate(
+        key: String,
+        fieldID: String,
+        transformPreview: (Ticket) -> Ticket,
+        transformDetail: (TicketDetail) -> TicketDetail,
+        remoteUpdate: (JiraClient) async throws -> Void
+    ) async -> Bool {
+        let item = entry(for: key)
+        let previousPreview = item.preview
+        let previousDetail = item.detail
+
+        item.errorMessage = nil
+        item.updatingFieldIDs.insert(fieldID)
+        defer { item.updatingFieldIDs.remove(fieldID) }
+
+        if let preview = item.preview {
+            item.preview = transformPreview(preview)
+        }
+        if let detail = item.detail {
+            item.detail = transformDetail(detail)
+        }
+
+        do {
+            let config = try credentialProvider.resolve()
+            let client = clientFactory(config)
+            try await remoteUpdate(client)
+            persistCache()
+            return true
+        } catch {
+            item.preview = previousPreview
+            item.detail = previousDetail
+            item.errorMessage = "Couldn't update \(key): \(error.localizedDescription)"
+            return false
+        }
     }
 
     /// Keeps any open/cached ticket tab immediately in sync when edited inline on the board.
