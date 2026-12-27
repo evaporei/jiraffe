@@ -14,12 +14,9 @@
 | --- | --- |
 | ![Backlog board](docs/screenshots/board.png) | ![Ticket detail](docs/screenshots/ticket.png) |
 
-<details>
-<summary>Spotlight Quick Open (<code>⌘T</code>)</summary>
+### Spotlight Quick Open (`⌘T`)
 
 ![Spotlight Quick Open](docs/screenshots/quick-open.png)
-
-</details>
 
 ## Highlights
 
