@@ -71,6 +71,15 @@ public final class TicketDetailStore {
         _ = entry(for: ticket.key, preview: ticket)
     }
 
+    public func seedDemoDetails(_ details: [TicketDetail], currentUserAccountId: String) {
+        self.currentUserAccountId = currentUserAccountId
+        self.hasFetchedCurrentUser = true
+        for detail in details {
+            entries[detail.key] = TicketDetailEntry(key: detail.key, preview: nil, detail: detail)
+            refreshedKeysThisSession.insert(detail.key)
+        }
+    }
+
     public func hasRefreshedThisSession(_ key: String) -> Bool {
         refreshedKeysThisSession.contains(key)
     }

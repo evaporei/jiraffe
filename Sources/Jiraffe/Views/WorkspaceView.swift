@@ -13,6 +13,8 @@ struct WorkspaceView: View {
     let ticketFindTrigger: UUID
     let ticketFindNextTrigger: UUID
     let ticketFindPreviousTrigger: UUID
+    var demoQuickOpenQuery: String = ""
+    var demoFindQuery: String? = nil
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
@@ -40,7 +42,8 @@ struct WorkspaceView: View {
                             issueTypeName: issueType,
                             commentID: commentID
                         )
-                    }
+                    },
+                    initialQuery: demoQuickOpenQuery
                 )
                 .zIndex(100)
                 .transition(.opacity)
@@ -185,6 +188,7 @@ struct WorkspaceView: View {
                 findTrigger: ticketFindTrigger,
                 findNextTrigger: ticketFindNextTrigger,
                 findPreviousTrigger: ticketFindPreviousTrigger,
+                demoInitialFindQuery: demoFindQuery,
                 onConsumeCommentFocus: {
                     tabStore.clearPendingCommentFocus(for: key)
                 },

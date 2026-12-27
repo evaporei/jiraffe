@@ -24,6 +24,7 @@ struct QuickOpenOverlay: View {
     @Bindable var boardViewModel: BacklogViewModel
     let onOpenTicket: (Ticket, String?) -> Void
     let onOpenByKey: (String, String?, String, String?) -> Void
+    var initialQuery: String = ""
 
     @FocusState private var isInputFocused: Bool
     @State private var query = ""
@@ -232,6 +233,9 @@ struct QuickOpenOverlay: View {
             .padding(.top, 72)
         }
         .onAppear {
+            if !initialQuery.isEmpty && query.isEmpty {
+                query = initialQuery
+            }
             selectedIndex = 0
             isInputFocused = true
         }

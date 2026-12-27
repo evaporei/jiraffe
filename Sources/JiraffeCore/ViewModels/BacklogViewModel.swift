@@ -341,6 +341,15 @@ public final class BacklogViewModel {
         selectedTicketID == ticketID
     }
 
+    public func loadDemoData(snapshot: BoardSnapshot, config: JiraConfig) {
+        self.activeConfig = config
+        self.snapshot = snapshot
+        self.hasRefreshedThisSession = true
+        self.expandedSectionIDs = Set(snapshot.sections.map(\.id))
+        self.hasInitializedExpansion = true
+        self.errorMessage = nil
+    }
+
     public var selectedTicket: Ticket? {
         guard let selectedTicketID else { return nil }
         for section in snapshot?.sections ?? [] {

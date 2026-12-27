@@ -12,6 +12,7 @@ struct TicketDetailView: View {
     let findTrigger: UUID
     let findNextTrigger: UUID
     let findPreviousTrigger: UUID
+    var demoInitialFindQuery: String? = nil
     let onConsumeCommentFocus: () -> Void
     let onOpenRelatedTicket: (String, String?, String, String?) -> Void
     let onDetailLoaded: (TicketDetail) -> Void
@@ -188,6 +189,10 @@ struct TicketDetailView: View {
                 }
                 .onAppear {
                     hasMountedFindTriggers = true
+                    if let demoQuery = demoInitialFindQuery, !demoQuery.isEmpty {
+                        isFindBarVisible = true
+                        findQuery = demoQuery
+                    }
                     attemptPendingCommentScroll(using: scrollProxy)
                 }
                 .onChange(of: pendingCommentFocus) { _, _ in
@@ -2599,6 +2604,7 @@ private struct RichBlocksView: View {
                 ScrollView(.horizontal, showsIndicators: true) {
                     highlightedPlainText(code, query: highlightQuery)
                         .font(metrics.mono(12))
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
