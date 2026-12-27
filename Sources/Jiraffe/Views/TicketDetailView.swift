@@ -15,6 +15,7 @@ struct TicketDetailView: View {
     @Environment(ZoomController.self) private var zoomController
     @Environment(InspectorLayoutStore.self) private var inspectorLayoutStore
     @State private var showMoreDetails = false
+    @State private var isLinkedItemsExpanded = true
     @State private var draggedFieldID: String?
     @State private var dropTargetFieldID: String?
     @State private var showStatusPopover = false
@@ -447,6 +448,11 @@ struct TicketDetailView: View {
                         }
                     }
                 }
+            }
+
+            // Linked work items (before Comments)
+            if let linkedIssues = entry.detail?.linkedIssues, !linkedIssues.isEmpty {
+                linkedWorkItemsCard(linkedIssues)
             }
 
             // Comments + New Comment Composer
@@ -1594,10 +1600,199 @@ struct TicketDetailView: View {
         )
     }
 
+    private func linkedWorkItemsCard(_ linkedIssues: [LinkedIssue]) -> some View {
+        VStack(alignment: .leading, spacing: metrics.pt(10)) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isLinkedItemsExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: metrics.pt(6)) {
+                    Image(systemName: isLinkedItemsExpanded ? "chevron.down" : "chevron.right")
+                        .font(metrics.font(10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: metrics.pt(12))
+                    Image(systemName: "link")
+                        .font(metrics.font(11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Linked work items (\(linkedIssues.count))")
+                        .font(metrics.font(12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isLinkedItemsExpanded {
+                VStack(spacing: 0) {
+                    // Table header
+                    HStack(spacing: metrics.pt(10)) {
+                        Text("Relationship")
+                            .frame(width: metrics.pt(92), alignment: .leading)
+                        Text("Work")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Priority")
+                            .frame(width: metrics.pt(78), alignment: .leading)
+                        Text("Assignee")
+                            .frame(width: metrics.pt(122), alignment: .leading)
+                        Text("Status")
+                            .frame(width: metrics.pt(92), alignment: .trailing)
+                    }
+                    .font(metrics.font(11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, metrics.pt(10))
+                    .padding(.vertical, metrics.pt(7))
+                    .background(Color(nsColor: .quaternaryLabelColor).opacity(0.18))
+
+                    Divider()
+
+                    ForEach(Array(linkedIssues.enumerated()), id: \.element.id) { index, item in
+                        LinkedIssueRowView(
+                            item: item,
+                            browseURL: relatedBrowseURL(forKey: item.key),
+                            onOpen: {
+                                onOpenRelatedTicket(item.key, item.summary, item.issueTypeName)
+                            },
+                            onCopyKey: {
+                                copyToPasteboard(item.key)
+                            }
+                        )
+
+                        if index < linkedIssues.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                )
+            }
+        }
+        .padding(metrics.pt(14))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+        )
+    }
+
+    private func relatedBrowseURL(forKey key: String) -> URL? {
+        let baseURL = boardViewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL
+        return baseURL.appendingPathComponent("browse").appendingPathComponent(key)
+    }
+
     private func copyToPasteboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+}
+
+private struct LinkedIssueRowView: View {
+    let item: LinkedIssue
+    let browseURL: URL?
+    let onOpen: () -> Void
+    let onCopyKey: () -> Void
+
+    @Environment(ZoomController.self) private var zoomController
+    @State private var isHovered = false
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: metrics.pt(10)) {
+                Text(item.relationship)
+                    .font(metrics.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: metrics.pt(92), alignment: .leading)
+
+                HStack(spacing: metrics.pt(6)) {
+                    IssueTypeIconView(
+                        issueTypeName: item.issueTypeName,
+                        size: metrics.pt(14),
+                        showsHoverTooltip: false
+                    )
+                    Text(item.key)
+                        .font(metrics.mono(11.5, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .underline(isHovered)
+                        .fixedSize()
+                    if !item.summary.isEmpty {
+                        Text(item.summary)
+                            .font(metrics.callout)
+                            .foregroundStyle(item.status.category == .done ? .secondary : .primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: metrics.pt(5)) {
+                    if let priorityName = item.priorityName {
+                        PriorityIconView(priorityName: priorityName, showsHoverTooltip: false)
+                        Text(priorityName)
+                            .font(metrics.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text("—")
+                            .font(metrics.callout)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: metrics.pt(78), alignment: .leading)
+
+                HStack(spacing: metrics.pt(6)) {
+                    if let assignee = item.assignee {
+                        AvatarView(assignee: assignee, size: metrics.pt(18))
+                        Text(assignee.displayName)
+                            .font(metrics.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        AvatarView(assignee: nil, size: metrics.pt(18))
+                        Text("Unassigned")
+                            .font(metrics.callout)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: metrics.pt(122), alignment: .leading)
+
+                HStack {
+                    Spacer(minLength: 0)
+                    StatusBadgeView(status: item.status)
+                }
+                .frame(width: metrics.pt(92), alignment: .trailing)
+            }
+            .padding(.horizontal, metrics.pt(10))
+            .padding(.vertical, metrics.pt(8))
+            .background(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("\(item.key): \(item.summary)")
+        .contextMenu {
+            Button("Open in New Tab", action: onOpen)
+            Button("Copy Key", action: onCopyKey)
+            if let browseURL {
+                Button("Open in Browser") {
+                    NSWorkspace.shared.open(browseURL)
+                }
+            }
+        }
     }
 }
 

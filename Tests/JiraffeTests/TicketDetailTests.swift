@@ -337,4 +337,72 @@ struct TicketDetailTests {
         #expect(serialized.contains("- Checked `en-US`"))
         #expect(serialized.contains("```rust\nlet ok = true;\n```"))
     }
+
+    @Test("Decodes inward and outward linked work items from Jira v3 issuelinks")
+    func decodesLinkedWorkItems() throws {
+        let json = """
+        {
+          "id": "555",
+          "key": "DEMO-10567",
+          "fields": {
+            "summary": "Support Localized Reviews",
+            "issuetype": { "name": "Story", "subtask": false },
+            "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+            "issuelinks": [
+              {
+                "id": "link-1",
+                "type": { "name": "Relates", "inward": "relates to", "outward": "relates to" },
+                "outwardIssue": {
+                  "id": "10274",
+                  "key": "DEMO-10274",
+                  "fields": {
+                    "summary": "Booking | IHG | Retry bug",
+                    "issuetype": { "name": "Bug", "subtask": false },
+                    "priority": { "name": "High" },
+                    "status": { "name": "Done", "statusCategory": { "key": "done" } }
+                  }
+                }
+              },
+              {
+                "id": "link-2",
+                "type": { "name": "Blocks", "inward": "is blocked by", "outward": "blocks" },
+                "inwardIssue": {
+                  "id": "869",
+                  "key": "DEVOPS-869",
+                  "fields": {
+                    "summary": "Production deployment prep",
+                    "issuetype": { "name": "Task", "subtask": false },
+                    "priority": { "name": "Medium" },
+                    "status": { "name": "Triage", "statusCategory": { "key": "indeterminate" } },
+                    "assignee": { "accountId": "u-sam", "displayName": "Sam Kim" }
+                  }
+                }
+              }
+            ]
+          }
+        }
+        """
+
+        let detail = try JiraClient.decodeTicketDetail(
+            data: Data(json.utf8),
+            estimationFieldId: "customfield_10033"
+        )
+
+        #expect(detail.linkedIssues.count == 2)
+        #expect(detail.linkedIssues[0].id == "link-1")
+        #expect(detail.linkedIssues[0].relationship == "relates to")
+        #expect(detail.linkedIssues[0].key == "DEMO-10274")
+        #expect(detail.linkedIssues[0].issueTypeName == "Bug")
+        #expect(detail.linkedIssues[0].priorityName == "High")
+        #expect(detail.linkedIssues[0].status.name == "Done")
+        #expect(detail.linkedIssues[0].assignee == nil)
+
+        #expect(detail.linkedIssues[1].id == "link-2")
+        #expect(detail.linkedIssues[1].relationship == "is blocked by")
+        #expect(detail.linkedIssues[1].key == "DEVOPS-869")
+        #expect(detail.linkedIssues[1].issueTypeName == "Task")
+        #expect(detail.linkedIssues[1].priorityName == "Medium")
+        #expect(detail.linkedIssues[1].status.name == "Triage")
+        #expect(detail.linkedIssues[1].assignee?.displayName == "Sam Kim")
+    }
 }

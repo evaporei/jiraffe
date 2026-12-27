@@ -34,6 +34,50 @@ public struct LinkedSubtask: Sendable, Equatable, Identifiable, Codable {
     }
 }
 
+public struct LinkedIssue: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let relationship: String
+    public let key: String
+    public let summary: String
+    public let issueTypeName: String
+    public let status: TicketStatus
+    public let priorityName: String?
+    public let assignee: Assignee?
+
+    public init(
+        id: String,
+        relationship: String,
+        key: String,
+        summary: String,
+        issueTypeName: String,
+        status: TicketStatus,
+        priorityName: String? = nil,
+        assignee: Assignee? = nil
+    ) {
+        self.id = id
+        self.relationship = relationship
+        self.key = key
+        self.summary = summary
+        self.issueTypeName = issueTypeName
+        self.status = status
+        self.priorityName = priorityName
+        self.assignee = assignee
+    }
+
+    public func updating(assignee: Assignee?) -> LinkedIssue {
+        LinkedIssue(
+            id: id,
+            relationship: relationship,
+            key: key,
+            summary: summary,
+            issueTypeName: issueTypeName,
+            status: status,
+            priorityName: priorityName,
+            assignee: assignee
+        )
+    }
+}
+
 public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let author: Assignee?
@@ -244,6 +288,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let updated: Date?
     public let parent: ParentReference?
     public let subtasks: [LinkedSubtask]
+    public let linkedIssues: [LinkedIssue]
     public let descriptionBlocks: [RichBlock]
     public let comments: [TicketComment]
     public let dynamicFields: [DynamicIssueField]
@@ -263,6 +308,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         updated: Date? = nil,
         parent: ParentReference? = nil,
         subtasks: [LinkedSubtask] = [],
+        linkedIssues: [LinkedIssue] = [],
         descriptionBlocks: [RichBlock] = [],
         comments: [TicketComment] = [],
         dynamicFields: [DynamicIssueField] = []
@@ -281,6 +327,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.updated = updated
         self.parent = parent
         self.subtasks = subtasks
+        self.linkedIssues = linkedIssues
         self.descriptionBlocks = descriptionBlocks
         self.comments = comments
         self.dynamicFields = dynamicFields
@@ -288,7 +335,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, key, summary, issueTypeName, status, priorityName, storyPoints
-        case assignee, reporter, labels, created, updated, parent, subtasks
+        case assignee, reporter, labels, created, updated, parent, subtasks, linkedIssues
         case descriptionBlocks, comments, dynamicFields
     }
 
@@ -308,6 +355,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.updated = try c.decodeIfPresent(Date.self, forKey: .updated)
         self.parent = try c.decodeIfPresent(ParentReference.self, forKey: .parent)
         self.subtasks = try c.decodeIfPresent([LinkedSubtask].self, forKey: .subtasks) ?? []
+        self.linkedIssues = try c.decodeIfPresent([LinkedIssue].self, forKey: .linkedIssues) ?? []
         self.descriptionBlocks = try c.decodeIfPresent([RichBlock].self, forKey: .descriptionBlocks) ?? []
         self.comments = try c.decodeIfPresent([TicketComment].self, forKey: .comments) ?? []
         self.dynamicFields = try c.decodeIfPresent([DynamicIssueField].self, forKey: .dynamicFields) ?? []
@@ -346,7 +394,9 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         assignee: Assignee?? = nil,
         reporter: Assignee?? = nil,
         labels: [String]? = nil,
+        linkedIssues: [LinkedIssue]? = nil,
         descriptionBlocks: [RichBlock]? = nil,
+        comments: [TicketComment]? = nil,
         dynamicFields: [DynamicIssueField]? = nil,
         updated: Date? = nil
     ) -> TicketDetail {
@@ -365,8 +415,9 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
             updated: updated ?? self.updated,
             parent: parent,
             subtasks: subtasks,
+            linkedIssues: linkedIssues ?? self.linkedIssues,
             descriptionBlocks: descriptionBlocks ?? self.descriptionBlocks,
-            comments: comments,
+            comments: comments ?? self.comments,
             dynamicFields: dynamicFields ?? self.dynamicFields
         )
     }

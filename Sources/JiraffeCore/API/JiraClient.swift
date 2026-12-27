@@ -140,7 +140,50 @@ public struct JiraClient: Sendable {
             path: "/rest/api/3/issue/\(encodedKey)",
             queryItems: [URLQueryItem(name: "expand", value: "editmeta")]
         )
-        return try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
+        let detail = try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
+
+        // Jira's `/rest/api/3/issue/{key}` `issuelinks` payload omits `assignee` on linked items.
+        // Enrich missing assignees with a single best-effort batch JQL query so the Linked work items
+        // table displays avatars and names just like Jira web.
+        let keysNeedingAssignee = Array(
+            Set(detail.linkedIssues.filter { $0.assignee == nil }.map(\.key))
+        ).sorted()
+        if !keysNeedingAssignee.isEmpty,
+           let assigneesByKey = try? await fetchAssigneesByKey(keys: keysNeedingAssignee),
+           !assigneesByKey.isEmpty
+        {
+            let enriched = detail.linkedIssues.map { item -> LinkedIssue in
+                if item.assignee == nil, let found = assigneesByKey[item.key] {
+                    return item.updating(assignee: found)
+                }
+                return item
+            }
+            return detail.updating(linkedIssues: enriched)
+        }
+
+        return detail
+    }
+
+    private func fetchAssigneesByKey(keys: [String]) async throws -> [String: Assignee] {
+        let validKeys = keys.filter { $0.range(of: #"^[A-Z][A-Z0-9_]*-\d+$"#, options: .regularExpression) != nil }
+        guard !validKeys.isEmpty else { return [:] }
+        let jql = "key in (\(validKeys.prefix(50).joined(separator: ",")))"
+        let data = try await getRawData(
+            path: "/rest/api/3/search/jql",
+            queryItems: [
+                URLQueryItem(name: "jql", value: jql),
+                URLQueryItem(name: "maxResults", value: String(min(validKeys.count, 50))),
+                URLQueryItem(name: "fields", value: "assignee")
+            ]
+        )
+        let tickets = try Self.decodeSearchIssues(data: data, estimationFieldId: Self.fallbackEstimationFieldId)
+        var result: [String: Assignee] = [:]
+        for ticket in tickets {
+            if let assignee = ticket.assignee {
+                result[ticket.key] = assignee
+            }
+        }
+        return result
     }
 
     // MARK: - Edit Metadata & Mutations
@@ -1311,6 +1354,7 @@ private struct IssueDetailDTO: Decodable {
             updated: fields.updated,
             parent: fields.parent,
             subtasks: fields.subtasks,
+            linkedIssues: fields.linkedIssues,
             descriptionBlocks: fields.descriptionBlocks,
             comments: fields.comments,
             dynamicFields: dynamicFields
@@ -1343,6 +1387,33 @@ private struct IssueDetailFieldsDTO: Decodable {
         let fields: FieldsDTO?
     }
 
+    struct IssueLinkDTO: Decodable {
+        struct LinkTypeDTO: Decodable {
+            let name: String?
+            let inward: String?
+            let outward: String?
+        }
+
+        struct LinkedIssueRefDTO: Decodable {
+            struct FieldsDTO: Decodable {
+                let summary: String?
+                let issuetype: IssueFieldsDTO.IssueTypeDTO?
+                let status: IssueFieldsDTO.StatusDTO?
+                let priority: PriorityDTO?
+                let assignee: IssueFieldsDTO.AssigneeDTO?
+            }
+
+            let id: String?
+            let key: String
+            let fields: FieldsDTO?
+        }
+
+        let id: String
+        let type: LinkTypeDTO?
+        let inwardIssue: LinkedIssueRefDTO?
+        let outwardIssue: LinkedIssueRefDTO?
+    }
+
     struct CommentEnvelopeDTO: Decodable {
         let comments: [CommentDTO]?
     }
@@ -1367,6 +1438,7 @@ private struct IssueDetailFieldsDTO: Decodable {
     let updated: Date?
     let parent: ParentReference?
     let subtasks: [LinkedSubtask]
+    let linkedIssues: [LinkedIssue]
     let descriptionBlocks: [RichBlock]
     let comments: [TicketComment]
 
@@ -1420,6 +1492,36 @@ private struct IssueDetailFieldsDTO: Decodable {
                 summary: dto.fields?.summary ?? "",
                 issueTypeName: dto.fields?.issuetype?.name ?? "Sub-task",
                 status: status
+            )
+        }
+
+        let issueLinkDTOs = (try? container.decodeIfPresent([IssueLinkDTO].self, forKey: DynamicCodingKey("issuelinks"))) ?? []
+        self.linkedIssues = issueLinkDTOs.compactMap { dto in
+            let target: IssueLinkDTO.LinkedIssueRefDTO
+            let relationship: String
+            if let outward = dto.outwardIssue {
+                target = outward
+                relationship = dto.type?.outward ?? dto.type?.name ?? "relates to"
+            } else if let inward = dto.inwardIssue {
+                target = inward
+                relationship = dto.type?.inward ?? dto.type?.name ?? "relates to"
+            } else {
+                return nil
+            }
+
+            let status = target.fields?.status.map {
+                TicketStatus(name: $0.name, category: StatusCategory(jiraKey: $0.statusCategory?.key))
+            } ?? TicketStatus(name: "Unknown", category: .todo)
+
+            return LinkedIssue(
+                id: dto.id,
+                relationship: relationship,
+                key: target.key,
+                summary: target.fields?.summary ?? "",
+                issueTypeName: target.fields?.issuetype?.name ?? "Task",
+                status: status,
+                priorityName: target.fields?.priority?.name,
+                assignee: Self.mapUser(target.fields?.assignee)
             )
         }
 

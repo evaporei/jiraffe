@@ -347,24 +347,9 @@ public final class TicketDetailStore {
             if let existingDetail = item.detail {
                 var updatedComments = existingDetail.comments
                 updatedComments.append(createdComment)
-                item.detail = TicketDetail(
-                    id: existingDetail.id,
-                    key: existingDetail.key,
-                    summary: existingDetail.summary,
-                    issueTypeName: existingDetail.issueTypeName,
-                    status: existingDetail.status,
-                    priorityName: existingDetail.priorityName,
-                    storyPoints: existingDetail.storyPoints,
-                    assignee: existingDetail.assignee,
-                    reporter: existingDetail.reporter,
-                    labels: existingDetail.labels,
-                    created: existingDetail.created,
-                    updated: createdComment.created ?? Date(),
-                    parent: existingDetail.parent,
-                    subtasks: existingDetail.subtasks,
-                    descriptionBlocks: existingDetail.descriptionBlocks,
+                item.detail = existingDetail.updating(
                     comments: updatedComments,
-                    dynamicFields: existingDetail.dynamicFields
+                    updated: createdComment.created ?? Date()
                 )
                 persistCache()
             }
@@ -401,24 +386,9 @@ public final class TicketDetailStore {
                 let replacedComments = existingDetail.comments.map { comment in
                     comment.id == commentId ? updatedComment : comment
                 }
-                item.detail = TicketDetail(
-                    id: existingDetail.id,
-                    key: existingDetail.key,
-                    summary: existingDetail.summary,
-                    issueTypeName: existingDetail.issueTypeName,
-                    status: existingDetail.status,
-                    priorityName: existingDetail.priorityName,
-                    storyPoints: existingDetail.storyPoints,
-                    assignee: existingDetail.assignee,
-                    reporter: existingDetail.reporter,
-                    labels: existingDetail.labels,
-                    created: existingDetail.created,
-                    updated: updatedComment.updated ?? Date(),
-                    parent: existingDetail.parent,
-                    subtasks: existingDetail.subtasks,
-                    descriptionBlocks: existingDetail.descriptionBlocks,
+                item.detail = existingDetail.updating(
                     comments: replacedComments,
-                    dynamicFields: existingDetail.dynamicFields
+                    updated: updatedComment.updated ?? Date()
                 )
                 persistCache()
             }
@@ -511,24 +481,13 @@ public final class TicketDetailStore {
             )
         }
         if let detail = item.detail {
-            item.detail = TicketDetail(
-                id: detail.id,
-                key: detail.key,
-                summary: summary ?? detail.summary,
-                issueTypeName: detail.issueTypeName,
-                status: status ?? detail.status,
-                priorityName: priorityName ?? detail.priorityName,
-                storyPoints: storyPoints ?? detail.storyPoints,
-                assignee: assignee ?? detail.assignee,
-                reporter: detail.reporter,
-                labels: detail.labels,
-                created: detail.created,
-                updated: Date(),
-                parent: detail.parent,
-                subtasks: detail.subtasks,
-                descriptionBlocks: detail.descriptionBlocks,
-                comments: detail.comments,
-                dynamicFields: detail.dynamicFields
+            item.detail = detail.updating(
+                summary: summary,
+                status: status,
+                priorityName: priorityName,
+                storyPoints: storyPoints,
+                assignee: assignee,
+                updated: Date()
             )
         }
         persistCache()

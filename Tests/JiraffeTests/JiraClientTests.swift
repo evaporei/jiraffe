@@ -383,4 +383,75 @@ struct JiraClientTests {
         let secondFields = recorder.bodies[1]["fields"] as? [String: Any]
         #expect(secondFields?["description"] is NSNull)
     }
+
+    @Test("Enriches missing assignees on linked work items via batch JQL lookup")
+    func enrichesLinkedIssueAssignees() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = request.url!
+            switch url.path {
+            case "/rest/api/3/issue/DEMO-999":
+                let body = """
+                {
+                  "id": "999",
+                  "key": "DEMO-999",
+                  "fields": {
+                    "summary": "Parent ticket",
+                    "issuetype": { "name": "Story", "subtask": false },
+                    "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+                    "issuelinks": [
+                      {
+                        "id": "l1",
+                        "type": { "name": "Relates", "inward": "relates to", "outward": "relates to" },
+                        "outwardIssue": {
+                          "id": "10274",
+                          "key": "DEMO-10274",
+                          "fields": {
+                            "summary": "Linked bug",
+                            "issuetype": { "name": "Bug", "subtask": false },
+                            "priority": { "name": "High" },
+                            "status": { "name": "Done", "statusCategory": { "key": "done" } }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+                """
+                return (Data(body.utf8), 200)
+
+            case "/rest/api/3/search/jql":
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let jql = query.first(where: { $0.name == "jql" })?.value ?? ""
+                #expect(jql.contains("DEMO-10274"))
+                let body = """
+                {
+                  "issues": [
+                    {
+                      "id": "10274",
+                      "key": "DEMO-10274",
+                      "fields": {
+                        "assignee": { "accountId": "u-alice", "displayName": "Alice Rivera" }
+                      }
+                    }
+                  ]
+                }
+                """
+                return (Data(body.utf8), 200)
+
+            default:
+                Issue.record("Unexpected path: \(url.path)")
+                return (Data(), 404)
+            }
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let detail = try await client.fetchTicketDetail(
+            key: "DEMO-999",
+            estimationFieldId: "customfield_10033"
+        )
+
+        #expect(detail.linkedIssues.count == 1)
+        #expect(detail.linkedIssues[0].key == "DEMO-10274")
+        #expect(detail.linkedIssues[0].assignee?.displayName == "Alice Rivera")
+    }
 }
