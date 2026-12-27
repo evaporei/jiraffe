@@ -203,17 +203,6 @@ public final class BacklogViewModel {
         selectedTicketID == ticketID
     }
 
-    /// Jira backlog interaction: first click highlights the ticket; clicking its text while already highlighted opens it.
-    /// Returns `true` when the ticket should be opened.
-    @discardableResult
-    public func handleTicketTextClick(_ ticketID: String) -> Bool {
-        if selectedTicketID == ticketID {
-            return true
-        }
-        selectedTicketID = ticketID
-        return false
-    }
-
     public func toggleSection(_ sectionID: String) {
         if expandedSectionIDs.contains(sectionID) {
             expandedSectionIDs.remove(sectionID)

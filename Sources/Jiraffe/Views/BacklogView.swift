@@ -189,11 +189,6 @@ struct BacklogView: View {
                                     onSelectTicket: { ticket in
                                         viewModel.selectTicket(ticket.id)
                                     },
-                                    onClickTicketText: { ticket in
-                                        if viewModel.handleTicketTextClick(ticket.id) {
-                                            onOpenTicket(ticket)
-                                        }
-                                    },
                                     onOpenTicket: onOpenTicket
                                 )
                             }

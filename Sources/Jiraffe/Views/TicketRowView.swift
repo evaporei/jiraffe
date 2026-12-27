@@ -7,7 +7,6 @@ struct TicketRowView: View {
     let isSelected: Bool
     let browseURL: URL?
     let onSelect: () -> Void
-    let onClickText: () -> Void
     let onOpenTicket: (Ticket) -> Void
 
     @Environment(ZoomController.self) private var zoomController
@@ -29,24 +28,25 @@ struct TicketRowView: View {
                 HStack(spacing: metrics.pt(8)) {
                     Text(ticket.key)
                         .font(metrics.mono(12, weight: .medium))
-                        .foregroundStyle(isSelected && isTextHovered ? Color.accentColor : .secondary)
-                        .underline(isSelected && isTextHovered)
+                        .foregroundStyle(isTextHovered ? Color.accentColor : .secondary)
+                        .underline(isTextHovered)
                         .fixedSize()
 
                     Text(ticket.summary)
                         .font(metrics.body)
                         .foregroundStyle(ticket.status.category == .done ? .secondary : .primary)
-                        .underline(isSelected && isTextHovered)
+                        .underline(isTextHovered)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(isSelected ? "\(ticket.summary) — click again to open" : ticket.summary)
+                        .help(ticket.summary)
                 }
                 .contentShape(Rectangle())
                 .onHover { hovering in
                     isTextHovered = hovering
                 }
                 .onTapGesture {
-                    onClickText()
+                    onSelect()
+                    onOpenTicket(ticket)
                 }
 
                 Spacer(minLength: 0)
