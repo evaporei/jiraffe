@@ -242,5 +242,18 @@ struct BacklogViewModelTests {
         vm.clearAllFilters()
         #expect(!vm.isFiltering)
         #expect(vm.filteredSections.count == 3)
+
+        // Option-click / exclude filters out Done without force-expanding collapsed Backlog
+        let backlogSection = vm.filteredSections.first(where: { $0.isBacklog })!
+        #expect(!vm.isSectionExpanded(backlogSection))
+        vm.toggleExcludeStatusFilter("Done")
+        #expect(vm.isStatusExcluded("Done"))
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-1", "DEMO-3", "DEMO-4"])
+        #expect(!vm.isSectionExpanded(backlogSection))
+
+        // Plain-clicking an excluded status clears the exclusion
+        vm.toggleStatusFilter("Done")
+        #expect(!vm.isStatusExcluded("Done"))
+        #expect(vm.filteredSections.flatMap(\.tickets).count == 4)
     }
 }

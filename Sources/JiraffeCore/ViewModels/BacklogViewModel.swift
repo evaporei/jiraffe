@@ -39,6 +39,7 @@ public final class BacklogViewModel {
     public var selectedTicketID: String?
     public var selectedAssigneeIDs: Set<String> = []
     public var selectedStatusNames: Set<String> = []
+    public var excludedStatusNames: Set<String> = []
     public var hideEmptySprints: Bool = false {
         didSet {
             guard !isHydrating, hideEmptySprints != oldValue else { return }
@@ -73,6 +74,9 @@ public final class BacklogViewModel {
             }
             if let savedStatuses = savedUI.selectedStatusNames {
                 self.selectedStatusNames = Set(savedStatuses)
+            }
+            if let savedExcluded = savedUI.excludedStatusNames {
+                self.excludedStatusNames = Set(savedExcluded)
             }
             if let savedExpanded = savedUI.expandedSectionIDs {
                 self.expandedSectionIDs = Set(savedExpanded)
@@ -110,11 +114,19 @@ public final class BacklogViewModel {
     }
 
     public var isFilteringByStatus: Bool {
+        !selectedStatusNames.isEmpty || !excludedStatusNames.isEmpty
+    }
+
+    public var hasIncludedStatusFilter: Bool {
         !selectedStatusNames.isEmpty
     }
 
     public var isFiltering: Bool {
         isSearching || isFilteringByAssignee || isFilteringByStatus
+    }
+
+    private var shouldAutoExpandSections: Bool {
+        isSearching || isFilteringByAssignee || hasIncludedStatusFilter
     }
 
     public var availableAssignees: [AssigneeFilterOption] {
@@ -181,9 +193,15 @@ public final class BacklogViewModel {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeAssignees = selectedAssigneeIDs
         let activeStatuses = selectedStatusNames
+        let excludedStatuses = excludedStatusNames
+
+        let hasAnyTicketFilter = !query.isEmpty
+            || !activeAssignees.isEmpty
+            || !activeStatuses.isEmpty
+            || !excludedStatuses.isEmpty
 
         return snapshot.sections.compactMap { section in
-            if query.isEmpty && activeAssignees.isEmpty && activeStatuses.isEmpty {
+            if !hasAnyTicketFilter {
                 if hideEmptySprints && !section.isBacklog && section.tickets.isEmpty {
                     return nil
                 }
@@ -191,6 +209,9 @@ public final class BacklogViewModel {
             }
 
             let matchingTickets = section.tickets.filter { ticket in
+                if !excludedStatuses.isEmpty && excludedStatuses.contains(ticket.status.name) {
+                    return false
+                }
                 if !activeAssignees.isEmpty {
                     let ticketAssigneeID = ticket.assignee?.filterID ?? Self.unassignedFilterID
                     if !activeAssignees.contains(ticketAssigneeID) {
@@ -207,7 +228,18 @@ public final class BacklogViewModel {
             }
 
             if matchingTickets.isEmpty {
-                return nil
+                if shouldAutoExpandSections || (hideEmptySprints && !section.isBacklog) {
+                    return nil
+                }
+                // Keep empty non-hidden sections visible if only exclusion filters (like Hide Done) are active.
+                if section.tickets.isEmpty && hideEmptySprints && !section.isBacklog {
+                    return nil
+                }
+                return BacklogSection(
+                    kind: section.kind,
+                    tickets: [],
+                    boardId: snapshot.board.id
+                )
             }
             return BacklogSection(
                 kind: section.kind,
@@ -222,7 +254,7 @@ public final class BacklogViewModel {
     }
 
     public func isSectionExpanded(_ section: BacklogSection) -> Bool {
-        if isFiltering {
+        if shouldAutoExpandSections {
             return true
         }
         return expandedSectionIDs.contains(section.id)
@@ -248,6 +280,13 @@ public final class BacklogViewModel {
     }
 
     public func toggleStatusFilter(_ statusName: String) {
+        // Plain-clicking an excluded status clears the exclusion first.
+        if excludedStatusNames.contains(statusName) {
+            excludedStatusNames.remove(statusName)
+            persistUIState()
+            return
+        }
+
         if selectedStatusNames.contains(statusName) {
             selectedStatusNames.remove(statusName)
         } else {
@@ -256,9 +295,20 @@ public final class BacklogViewModel {
         persistUIState()
     }
 
+    public func toggleExcludeStatusFilter(_ statusName: String) {
+        if excludedStatusNames.contains(statusName) {
+            excludedStatusNames.remove(statusName)
+        } else {
+            selectedStatusNames.remove(statusName)
+            excludedStatusNames.insert(statusName)
+        }
+        persistUIState()
+    }
+
     public func clearStatusFilter() {
-        guard !selectedStatusNames.isEmpty else { return }
+        guard isFilteringByStatus else { return }
         selectedStatusNames.removeAll()
+        excludedStatusNames.removeAll()
         persistUIState()
     }
 
@@ -266,10 +316,15 @@ public final class BacklogViewModel {
         selectedStatusNames.contains(statusName)
     }
 
+    public func isStatusExcluded(_ statusName: String) -> Bool {
+        excludedStatusNames.contains(statusName)
+    }
+
     public func clearAllFilters() {
-        let hadFilters = !selectedAssigneeIDs.isEmpty || !selectedStatusNames.isEmpty
+        let hadFilters = isFilteringByAssignee || isFilteringByStatus
         selectedAssigneeIDs.removeAll()
         selectedStatusNames.removeAll()
+        excludedStatusNames.removeAll()
         searchText = ""
         if hadFilters {
             persistUIState()
@@ -353,7 +408,8 @@ public final class BacklogViewModel {
                 expandedSectionIDs: hasInitializedExpansion ? expandedSectionIDs.sorted() : nil,
                 hideEmptySprints: hideEmptySprints,
                 selectedAssigneeIDs: selectedAssigneeIDs.isEmpty ? nil : selectedAssigneeIDs.sorted(),
-                selectedStatusNames: selectedStatusNames.isEmpty ? nil : selectedStatusNames.sorted()
+                selectedStatusNames: selectedStatusNames.isEmpty ? nil : selectedStatusNames.sorted(),
+                excludedStatusNames: excludedStatusNames.isEmpty ? nil : excludedStatusNames.sorted()
             )
         )
     }

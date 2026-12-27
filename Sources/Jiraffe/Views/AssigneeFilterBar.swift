@@ -1,3 +1,4 @@
+import AppKit
 import JiraffeCore
 import SwiftUI
 
@@ -162,9 +163,17 @@ struct AssigneeFilterBar: View {
                         StatusFilterPillButton(
                             option: option,
                             isSelected: viewModel.isStatusSelected(option.id),
-                            isDimmed: viewModel.isFilteringByStatus && !viewModel.isStatusSelected(option.id),
-                            action: {
-                                viewModel.toggleStatusFilter(option.id)
+                            isExcluded: viewModel.isStatusExcluded(option.id),
+                            isDimmed: viewModel.hasIncludedStatusFilter && !viewModel.isStatusSelected(option.id),
+                            onClick: {
+                                if NSEvent.modifierFlags.contains(.option) {
+                                    viewModel.toggleExcludeStatusFilter(option.id)
+                                } else {
+                                    viewModel.toggleStatusFilter(option.id)
+                                }
+                            },
+                            onToggleExclude: {
+                                viewModel.toggleExcludeStatusFilter(option.id)
                             }
                         )
                     }
@@ -209,8 +218,10 @@ struct AssigneeFilterBar: View {
 private struct StatusFilterPillButton: View {
     let option: StatusFilterOption
     let isSelected: Bool
+    let isExcluded: Bool
     let isDimmed: Bool
-    let action: () -> Void
+    let onClick: () -> Void
+    let onToggleExclude: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
@@ -220,10 +231,17 @@ private struct StatusFilterPillButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        Button(action: onClick) {
             HStack(spacing: metrics.pt(5)) {
+                if isExcluded {
+                    Image(systemName: "minus.circle.fill")
+                        .font(metrics.font(10, weight: .semibold))
+                        .foregroundStyle(.red.opacity(0.85))
+                }
+
                 Text(option.status.name)
                     .font(metrics.font(11, weight: .semibold))
+                    .strikethrough(isExcluded)
                     .foregroundStyle(foregroundColor)
                     .lineLimit(1)
 
@@ -236,15 +254,34 @@ private struct StatusFilterPillButton: View {
             .background(backgroundColor, in: Capsule())
             .overlay(
                 Capsule()
-                    .strokeBorder(borderColor, lineWidth: isSelected ? 1.5 : 1)
+                    .strokeBorder(borderColor, lineWidth: (isSelected || isExcluded) ? 1.5 : 1)
             )
-            .opacity(isDimmed && !isHovered ? 0.45 : 1.0)
+            .opacity(effectiveOpacity)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hovering in
             isHovered = hovering
         }
+        .contextMenu {
+            Button(isSelected ? "Remove \"\(option.status.name)\" from Filter" : "Filter Only \"\(option.status.name)\"") {
+                onClick()
+            }
+            Button(isExcluded ? "Stop Excluding \"\(option.status.name)\"" : "Exclude \"\(option.status.name)\"") {
+                onToggleExclude()
+            }
+        }
+        .help("Click to filter · ⌥-click or right-click to exclude")
+    }
+
+    private var effectiveOpacity: Double {
+        if isExcluded {
+            return isHovered ? 0.9 : 0.72
+        }
+        if isDimmed && !isHovered {
+            return 0.45
+        }
+        return 1.0
     }
 
     private var accentColor: Color {
@@ -262,13 +299,16 @@ private struct StatusFilterPillButton: View {
     }
 
     private var foregroundColor: Color {
-        if isSelected {
-            return accentColor
+        if isExcluded {
+            return Color(nsColor: .secondaryLabelColor)
         }
         return accentColor
     }
 
     private var backgroundColor: Color {
+        if isExcluded {
+            return Color.red.opacity(isHovered ? 0.14 : 0.08)
+        }
         if option.status.isBlocked {
             return Color.red.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
         }
@@ -283,6 +323,9 @@ private struct StatusFilterPillButton: View {
     }
 
     private var borderColor: Color {
+        if isExcluded {
+            return Color.red.opacity(0.45)
+        }
         if isSelected {
             return option.status.category == .todo && !option.status.isBlocked
                 ? Color.accentColor
