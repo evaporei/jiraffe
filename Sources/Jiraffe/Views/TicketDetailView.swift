@@ -292,10 +292,13 @@ struct TicketDetailView: View {
                         StoryPointsBadgeView(formattedPoints: formattedStoryPoints)
                     }
 
-                    if let priority = entry.detail?.priorityName {
+                    if let priority = entry.detail?.priorityName ?? entry.preview?.priorityName {
                         inspectorField("Priority") {
-                            Text(priority)
-                                .font(metrics.callout)
+                            HStack(spacing: metrics.pt(6)) {
+                                PriorityIconView(priorityName: priority, showsHoverTooltip: false)
+                                Text(priority)
+                                    .font(metrics.callout)
+                            }
                         }
                     }
 

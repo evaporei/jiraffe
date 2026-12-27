@@ -123,6 +123,7 @@ public struct Ticket: Sendable, Equatable, Identifiable, Codable {
     public let issueTypeName: String
     public let isSubtask: Bool
     public let status: TicketStatus
+    public let priorityName: String?
     public let storyPoints: Double?
     public let assignee: Assignee?
     public let parentKey: String?
@@ -134,6 +135,7 @@ public struct Ticket: Sendable, Equatable, Identifiable, Codable {
         issueTypeName: String,
         isSubtask: Bool = false,
         status: TicketStatus,
+        priorityName: String? = nil,
         storyPoints: Double? = nil,
         assignee: Assignee? = nil,
         parentKey: String? = nil
@@ -144,6 +146,7 @@ public struct Ticket: Sendable, Equatable, Identifiable, Codable {
         self.issueTypeName = issueTypeName
         self.isSubtask = isSubtask
         self.status = status
+        self.priorityName = priorityName
         self.storyPoints = storyPoints
         self.assignee = assignee
         self.parentKey = parentKey

@@ -457,6 +457,11 @@ public final class BacklogViewModel {
         if ticket.summary.localizedCaseInsensitiveContains(query) { return true }
         if ticket.status.name.localizedCaseInsensitiveContains(query) { return true }
         if ticket.issueTypeName.localizedCaseInsensitiveContains(query) { return true }
+        if let priorityName = ticket.priorityName,
+           priorityName.localizedCaseInsensitiveContains(query)
+        {
+            return true
+        }
         if let assigneeName = ticket.assignee?.displayName,
            assigneeName.localizedCaseInsensitiveContains(query)
         {

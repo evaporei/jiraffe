@@ -57,6 +57,10 @@ struct TicketRowView: View {
             StatusBadgeView(status: ticket.status)
                 .frame(width: metrics.statusColumnWidth, alignment: .leading)
 
+            // Priority
+            PriorityIconView(priorityName: ticket.priorityName)
+                .frame(width: metrics.priorityColumnWidth, alignment: .center)
+
             // Story Points
             StoryPointsBadgeView(formattedPoints: ticket.formattedStoryPoints)
                 .frame(width: metrics.pointsColumnWidth, alignment: .center)

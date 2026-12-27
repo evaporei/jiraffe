@@ -129,7 +129,10 @@ struct SprintSectionView: View {
             Text("Status")
                 .frame(width: metrics.statusColumnWidth, alignment: .leading)
 
-            Text("Pts")
+            Text("Priority")
+                .frame(width: metrics.priorityColumnWidth, alignment: .center)
+
+            Text("Points")
                 .frame(width: metrics.pointsColumnWidth, alignment: .center)
 
             Text("Assignee")

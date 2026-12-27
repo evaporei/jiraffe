@@ -17,6 +17,7 @@ struct JiraDecodingTests {
                 "summary": "Checkout | Localization | Currency",
                 "issuetype": { "name": "Story", "subtask": false },
                 "status": { "name": "Done", "statusCategory": { "key": "done" } },
+                "priority": { "name": "High" },
                 "assignee": {
                   "accountId": "abc",
                   "displayName": "Dana Brooks",
@@ -61,6 +62,7 @@ struct JiraDecodingTests {
 
         let first = page.tickets[0]
         #expect(first.key == "DEMO-6842")
+        #expect(first.priorityName == "High")
         #expect(first.storyPoints == 3.0)
         #expect(first.formattedStoryPoints == "3")
         #expect(first.status.category == .done)

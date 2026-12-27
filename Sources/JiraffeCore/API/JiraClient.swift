@@ -228,7 +228,7 @@ public struct JiraClient: Sendable {
     }
 
     private func fetchPaginatedIssues(path: String, estimationFieldId: String) async throws -> [Ticket] {
-        let fields = "summary,status,assignee,issuetype,parent,\(estimationFieldId)"
+        let fields = "summary,status,assignee,issuetype,priority,parent,\(estimationFieldId)"
         var all: [Ticket] = []
         var startAt = 0
         let pageSize = 100
@@ -440,6 +440,7 @@ private struct IssueDTO: Decodable {
             issueTypeName: fields.issueTypeName,
             isSubtask: fields.isSubtask,
             status: fields.status,
+            priorityName: fields.priorityName,
             storyPoints: fields.storyPoints,
             assignee: fields.assignee,
             parentKey: fields.parentKey
@@ -471,10 +472,15 @@ private struct IssueFieldsDTO: Decodable {
         let key: String?
     }
 
+    struct PriorityDTO: Decodable {
+        let name: String?
+    }
+
     let summary: String
     let issueTypeName: String
     let isSubtask: Bool
     let status: TicketStatus
+    let priorityName: String?
     let storyPoints: Double?
     let assignee: Assignee?
     let parentKey: String?
@@ -516,6 +522,9 @@ private struct IssueFieldsDTO: Decodable {
 
         let parent = try container.decodeIfPresent(ParentDTO.self, forKey: DynamicCodingKey("parent"))
         self.parentKey = parent?.key
+
+        let priority = try? container.decodeIfPresent(PriorityDTO.self, forKey: DynamicCodingKey("priority"))
+        self.priorityName = priority?.name
 
         let fieldId = (decoder.userInfo[estimationFieldCodingKey] as? String)
             ?? JiraClient.fallbackEstimationFieldId
