@@ -105,6 +105,16 @@ public enum ADFParser {
             case "mediaSingle", "mediaGroup":
                 blocks.append(.paragraph(id: blockID, markdown: "_[Attachment / Media]_"))
 
+            case "blockCard", "embedCard":
+                if let url = child.attrs?.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+                    blocks.append(
+                        .paragraph(
+                            id: blockID,
+                            markdown: "[\(shortLinkLabel(url))](\(escapeLinkDestination(url)))"
+                        )
+                    )
+                }
+
             default:
                 let fallback = renderInline(child.content ?? []).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !fallback.isEmpty {
@@ -190,8 +200,8 @@ public enum ADFParser {
             case "emoji":
                 return node.attrs?.text ?? node.attrs?.shortName ?? ""
             case "inlineCard":
-                if let url = node.attrs?.url {
-                    return "[\(shortLinkLabel(url))](\(url))"
+                if let url = node.attrs?.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+                    return "[\(shortLinkLabel(url))](\(escapeLinkDestination(url)))"
                 }
                 return ""
             case "status":
@@ -245,7 +255,16 @@ public enum ADFParser {
         }
 
         if let linkHref, !linkHref.isEmpty {
-            wrapped = "[\(wrapped)](\(linkHref))"
+            let trimmedHref = linkHref.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayLabel: String
+            if wrapped == trimmedHref,
+               let target = TicketKeyParser.extractLinkTarget(from: trimmedHref)
+            {
+                displayLabel = target.commentID != nil ? "\(target.ticketKey) (comment)" : target.ticketKey
+            } else {
+                displayLabel = escapeLinkLabel(wrapped)
+            }
+            wrapped = "[\(displayLabel)](\(escapeLinkDestination(trimmedHref)))"
         }
 
         text = "\(leadingSpaces)\(wrapped)\(trailingSpaces)"
@@ -253,12 +272,78 @@ public enum ADFParser {
     }
 
     private static func shortLinkLabel(_ urlString: String) -> String {
+        if let target = TicketKeyParser.extractLinkTarget(from: urlString) {
+            return target.commentID != nil ? "\(target.ticketKey) (comment)" : target.ticketKey
+        }
         guard let url = URL(string: urlString) else { return urlString }
         let last = url.lastPathComponent
         if !last.isEmpty && last != "/" {
-            return last
+            return escapeLinkLabel(last)
         }
-        return url.host ?? urlString
+        return escapeLinkLabel(url.host ?? urlString)
+    }
+
+    private static func escapeLinkLabel(_ label: String) -> String {
+        label
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+    }
+
+    private static func escapeLinkDestination(_ urlString: String) -> String {
+        urlString
+            .replacingOccurrences(of: " ", with: "%20")
+            .replacingOccurrences(of: "(", with: "%28")
+            .replacingOccurrences(of: ")", with: "%29")
+    }
+
+    /// Wraps bare `http(s)://...` URLs in Markdown links while leaving existing Markdown links,
+    /// inline code spans, and angle-bracket autolinks untouched.
+    public static func linkifyBareURLs(_ markdown: String) -> String {
+        guard markdown.contains("http://") || markdown.contains("https://") else { return markdown }
+        let pattern = #"(`[^`]+`|\[[^\]]*\]\([^)]+\)|<https?://[^>]+>|https?://[^\s<>\)\]]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return markdown }
+
+        let nsText = markdown as NSString
+        let matches = regex.matches(in: markdown, range: NSRange(location: 0, length: nsText.length))
+        guard !matches.isEmpty else { return markdown }
+
+        var output = ""
+        output.reserveCapacity(markdown.count + 32)
+        var cursor = 0
+
+        for match in matches {
+            if match.range.location > cursor {
+                output += nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            let token = nsText.substring(with: match.range)
+            if token.hasPrefix("http://") || token.hasPrefix("https://") {
+                var cleanURL = token
+                var trailing = ""
+                while let last = cleanURL.last, ".,;:!?".contains(last) {
+                    trailing.insert(last, at: trailing.startIndex)
+                    cleanURL.removeLast()
+                }
+                if !cleanURL.isEmpty {
+                    let label: String
+                    if let target = TicketKeyParser.extractLinkTarget(from: cleanURL) {
+                        label = target.commentID != nil ? "\(target.ticketKey) (comment)" : target.ticketKey
+                    } else {
+                        label = escapeLinkLabel(cleanURL)
+                    }
+                    output += "[\(label)](\(escapeLinkDestination(cleanURL)))\(trailing)"
+                } else {
+                    output += token
+                }
+            } else {
+                output += token
+            }
+            cursor = match.range.location + match.range.length
+        }
+
+        if cursor < nsText.length {
+            output += nsText.substring(from: cursor)
+        }
+        return output
     }
 }
 

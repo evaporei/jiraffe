@@ -85,6 +85,18 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
     }
 }
 
+public struct CommentFocusRequest: Sendable, Equatable {
+    public let ticketKey: String
+    public let commentID: String
+    public let nonce: UUID
+
+    public init(ticketKey: String, commentID: String, nonce: UUID = UUID()) {
+        self.ticketKey = ticketKey
+        self.commentID = commentID
+        self.nonce = nonce
+    }
+}
+
 @MainActor
 @Observable
 public final class TabWorkspaceStore {
@@ -92,6 +104,7 @@ public final class TabWorkspaceStore {
 
     public private(set) var tabs: [SidebarTab]
     public private(set) var recentTickets: [RecentTicket]
+    public private(set) var pendingCommentFocus: CommentFocusRequest?
     public var selectedTabID: SidebarTab.ID? {
         didSet {
             guard !isHydrating, selectedTabID != oldValue else { return }
@@ -175,7 +188,12 @@ public final class TabWorkspaceStore {
         openOrSelect(SidebarTab.ticketTab(from: ticket))
     }
 
-    public func openTicket(key: String, summary: String? = nil, issueTypeName: String = "Task") {
+    public func openTicket(
+        key: String,
+        summary: String? = nil,
+        issueTypeName: String = "Task",
+        commentID: String? = nil
+    ) {
         let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !normalizedKey.isEmpty else { return }
         recordRecentTicket(
@@ -190,6 +208,33 @@ public final class TabWorkspaceStore {
                 issueTypeName: issueTypeName
             )
         )
+        if let trimmedComment = commentID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedComment.isEmpty
+        {
+            pendingCommentFocus = CommentFocusRequest(
+                ticketKey: normalizedKey,
+                commentID: trimmedComment
+            )
+        }
+    }
+
+    public func focusComment(ticketKey: String, commentID: String) {
+        let normalizedKey = ticketKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let trimmedComment = commentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedKey.isEmpty, !trimmedComment.isEmpty else { return }
+        pendingCommentFocus = CommentFocusRequest(
+            ticketKey: normalizedKey,
+            commentID: trimmedComment
+        )
+    }
+
+    public func clearPendingCommentFocus(for ticketKey: String) {
+        guard let current = pendingCommentFocus,
+              current.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame
+        else {
+            return
+        }
+        pendingCommentFocus = nil
     }
 
     public func updateTicketTab(from detail: TicketDetail) {

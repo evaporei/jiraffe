@@ -71,6 +71,10 @@ public final class TicketDetailStore {
         _ = entry(for: ticket.key, preview: ticket)
     }
 
+    public func hasRefreshedThisSession(_ key: String) -> Bool {
+        refreshedKeysThisSession.contains(key)
+    }
+
     public func loadIfNeeded(key: String, estimationFieldId: String?) async {
         async let userTask: Void = ensureCurrentUserLoaded()
         let item = entry(for: key)

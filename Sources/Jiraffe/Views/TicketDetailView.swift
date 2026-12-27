@@ -8,7 +8,9 @@ struct TicketDetailView: View {
     @Bindable var boardViewModel: BacklogViewModel
     let estimationFieldId: String?
     let browseURL: URL?
-    let onOpenRelatedTicket: (String, String?, String) -> Void
+    let pendingCommentFocus: CommentFocusRequest?
+    let onConsumeCommentFocus: () -> Void
+    let onOpenRelatedTicket: (String, String?, String, String?) -> Void
     let onDetailLoaded: (TicketDetail) -> Void
     let onCloseTab: () -> Void
 
@@ -16,6 +18,8 @@ struct TicketDetailView: View {
     @Environment(InspectorLayoutStore.self) private var inspectorLayoutStore
     @State private var showMoreDetails = false
     @State private var isLinkedItemsExpanded = true
+    @State private var highlightedCommentID: String?
+    @State private var highlightClearTask: Task<Void, Never>?
     @State private var draggedFieldID: String?
     @State private var dropTargetFieldID: String?
     @State private var showStatusPopover = false
@@ -136,16 +140,39 @@ struct TicketDetailView: View {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            ScrollView {
-                HStack(alignment: .top, spacing: metrics.pt(20)) {
-                    mainColumn
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    HStack(alignment: .top, spacing: metrics.pt(20)) {
+                        mainColumn
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                    inspectorColumn
-                        .frame(width: metrics.inspectorColumnWidth)
+                        inspectorColumn
+                            .frame(width: metrics.inspectorColumnWidth)
+                    }
+                    .padding(metrics.pt(20))
                 }
-                .padding(metrics.pt(20))
+                .onAppear {
+                    attemptPendingCommentScroll(using: scrollProxy)
+                }
+                .onChange(of: pendingCommentFocus) { _, _ in
+                    attemptPendingCommentScroll(using: scrollProxy)
+                }
+                .onChange(of: entry.detail?.comments) { _, _ in
+                    attemptPendingCommentScroll(using: scrollProxy)
+                }
+                .onChange(of: entry.isLoading) { _, isLoading in
+                    if !isLoading {
+                        attemptPendingCommentScroll(using: scrollProxy)
+                    }
+                }
             }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            handleOpenURL(url)
+        })
+        .onDisappear {
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
         }
         .navigationTitle(ticketKey)
         .navigationSubtitle(issueTypeName)
@@ -223,7 +250,8 @@ struct TicketDetailView: View {
                             onOpenRelatedTicket(
                                 parent.key,
                                 parent.summary,
-                                parent.issueTypeName ?? "Epic"
+                                parent.issueTypeName ?? "Epic",
+                                nil
                             )
                         } label: {
                             HStack(spacing: metrics.pt(4)) {
@@ -423,7 +451,7 @@ struct TicketDetailView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(subtasks.enumerated()), id: \.element.id) { index, subtask in
                             Button {
-                                onOpenRelatedTicket(subtask.key, subtask.summary, subtask.issueTypeName)
+                                onOpenRelatedTicket(subtask.key, subtask.summary, subtask.issueTypeName, nil)
                             } label: {
                                 HStack(spacing: metrics.pt(8)) {
                                     IssueTypeIconView(issueTypeName: subtask.issueTypeName, size: metrics.pt(14))
@@ -468,6 +496,7 @@ struct TicketDetailView: View {
                     } else {
                         ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
                             commentRowView(comment)
+                                .id("comment-\(comment.id)")
 
                             if index < comments.count - 1 {
                                 Divider()
@@ -480,6 +509,7 @@ struct TicketDetailView: View {
                     commentComposer
                 }
             }
+            .id("comments-section")
         }
     }
 
@@ -487,6 +517,7 @@ struct TicketDetailView: View {
     private func commentRowView(_ comment: TicketComment) -> some View {
         let isEditingThis = editingCommentID == comment.id
         let isSavingThis = entry.updatingCommentIDs.contains(comment.id)
+        let isHighlighted = highlightedCommentID == comment.id
         let isEdited: Bool = {
             guard let created = comment.created, let updated = comment.updated else { return false }
             return updated.timeIntervalSince(created) > 5
@@ -596,10 +627,25 @@ struct TicketDetailView: View {
                     .padding(.leading, metrics.pt(30))
             }
         }
+        .padding(isHighlighted ? metrics.pt(8) : 0)
+        .background(
+            isHighlighted ? Color.accentColor.opacity(0.11) : Color.clear,
+            in: RoundedRectangle(cornerRadius: metrics.pt(8), style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.pt(8), style: .continuous)
+                .strokeBorder(isHighlighted ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1.5)
+        )
+        .animation(.easeInOut(duration: 0.25), value: isHighlighted)
         .contextMenu {
             if detailStore.canEditComment(comment) && !isEditingThis {
                 Button("Edit Comment") {
                     beginEditingComment(comment)
+                }
+            }
+            if let commentURL = commentBrowseURL(for: comment.id) {
+                Button("Copy Link to Comment") {
+                    copyToPasteboard(commentURL.absoluteString)
                 }
             }
         }
@@ -1527,10 +1573,21 @@ struct TicketDetailView: View {
     private func dynamicFieldValueView(_ value: DynamicFieldValue?) -> some View {
         switch value {
         case .text(let str):
-            Text(str)
-                .font(metrics.callout)
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
+            if let url = URL(string: str),
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https"),
+               url.host != nil
+            {
+                let linkText = (try? AttributedString(markdown: "[\(str)](\(str))")) ?? AttributedString(str)
+                Text(linkText)
+                    .font(metrics.callout)
+                    .textSelection(.enabled)
+            } else {
+                Text(str)
+                    .font(metrics.callout)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
         case .tags(let tags):
             LabelWrapView(labels: tags)
         case .date(let isoDate):
@@ -1652,7 +1709,7 @@ struct TicketDetailView: View {
                             item: item,
                             browseURL: relatedBrowseURL(forKey: item.key),
                             onOpen: {
-                                onOpenRelatedTicket(item.key, item.summary, item.issueTypeName)
+                                onOpenRelatedTicket(item.key, item.summary, item.issueTypeName, nil)
                             },
                             onCopyKey: {
                                 copyToPasteboard(item.key)
@@ -1684,6 +1741,75 @@ struct TicketDetailView: View {
     private func relatedBrowseURL(forKey key: String) -> URL? {
         let baseURL = boardViewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL
         return baseURL.appendingPathComponent("browse").appendingPathComponent(key)
+    }
+
+    private func commentBrowseURL(for commentID: String) -> URL? {
+        guard let base = relatedBrowseURL(forKey: ticketKey),
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else {
+            return nil
+        }
+        components.queryItems = [URLQueryItem(name: "focusedCommentId", value: commentID)]
+        return components.url
+    }
+
+    private func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
+        let jiraHost = boardViewModel.activeConfig?.baseURL.host ?? JiraConfig.defaultBaseURL.host
+        guard let target = TicketKeyParser.parseJiraURL(url, jiraHost: jiraHost) else {
+            return .systemAction
+        }
+
+        if let localMatch = boardViewModel.localBoardTicketMatches(query: target.ticketKey, limit: 1)
+            .first(where: { $0.key.caseInsensitiveCompare(target.ticketKey) == .orderedSame })
+        {
+            detailStore.seedPreview(localMatch)
+            onOpenRelatedTicket(
+                localMatch.key,
+                localMatch.summary,
+                localMatch.issueTypeName,
+                target.commentID
+            )
+        } else {
+            onOpenRelatedTicket(target.ticketKey, nil, "Task", target.commentID)
+        }
+        return .handled
+    }
+
+    private func attemptPendingCommentScroll(using scrollProxy: ScrollViewProxy) {
+        guard let request = pendingCommentFocus,
+              request.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame
+        else {
+            return
+        }
+
+        if let comments = entry.detail?.comments,
+           comments.contains(where: { $0.id == request.commentID })
+        {
+            let targetID = request.commentID
+            onConsumeCommentFocus()
+
+            highlightClearTask?.cancel()
+            highlightClearTask = Task { @MainActor in
+                // Allow SwiftUI a brief layout pass before scrolling so the target comment frame exists.
+                try? await Task.sleep(for: .milliseconds(70))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    scrollProxy.scrollTo("comment-\(targetID)", anchor: .center)
+                }
+                highlightedCommentID = targetID
+                try? await Task.sleep(for: .seconds(2.6))
+                guard !Task.isCancelled else { return }
+                if highlightedCommentID == targetID {
+                    highlightedCommentID = nil
+                }
+            }
+        } else if detailStore.hasRefreshedThisSession(ticketKey) && entry.detail != nil && !entry.isLoading {
+            // Finished loading fresh detail and the anchored comment wasn't found; jump to comments section.
+            onConsumeCommentFocus()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                scrollProxy.scrollTo("comments-section", anchor: .top)
+            }
+        }
     }
 
     private func copyToPasteboard(_ text: String) {
@@ -2098,8 +2224,9 @@ private struct RichBlocksView: View {
     }
 
     private func markdownText(_ source: String) -> Text {
+        let linkified = ADFParser.linkifyBareURLs(source)
         if let attributed = try? AttributedString(
-            markdown: source,
+            markdown: linkified,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )

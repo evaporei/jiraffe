@@ -22,8 +22,8 @@ struct QuickOpenOverlay: View {
     @Binding var isPresented: Bool
     @Bindable var tabStore: TabWorkspaceStore
     @Bindable var boardViewModel: BacklogViewModel
-    let onOpenTicket: (Ticket) -> Void
-    let onOpenByKey: (String, String?, String) -> Void
+    let onOpenTicket: (Ticket, String?) -> Void
+    let onOpenByKey: (String, String?, String, String?) -> Void
 
     @FocusState private var isInputFocused: Bool
     @State private var query = ""
@@ -36,8 +36,12 @@ struct QuickOpenOverlay: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var parsedDirectTarget: JiraLinkTarget? {
+        TicketKeyParser.extractLinkTarget(from: trimmedQuery)
+    }
+
     private var parsedDirectKey: String? {
-        TicketKeyParser.extractKey(from: trimmedQuery)
+        parsedDirectTarget?.ticketKey
     }
 
     private var isPastedURL: Bool {
@@ -95,11 +99,19 @@ struct QuickOpenOverlay: View {
             } else {
                 let recentExact = tabStore.recentTickets.first(where: { $0.key.caseInsensitiveCompare(directKey) == .orderedSame })
                 seenKeys.insert(directKey)
+                let fallbackSummary: String
+                if parsedDirectTarget?.commentID != nil {
+                    fallbackSummary = "Jump to comment from Jira URL"
+                } else if isPastedURL {
+                    fallbackSummary = "Extracted from Jira URL"
+                } else {
+                    fallbackSummary = "Open ticket in new tab"
+                }
                 items.append(
                     QuickOpenItem(
                         id: "direct-\(directKey)",
                         key: directKey,
-                        summary: recentExact?.summary ?? (isPastedURL ? "Extracted from Jira URL" : "Open ticket in new tab"),
+                        summary: recentExact?.summary ?? fallbackSummary,
                         issueTypeName: recentExact?.issueTypeName ?? "Task",
                         status: nil,
                         source: .directKey,
@@ -372,21 +384,27 @@ struct QuickOpenOverlay: View {
         let items = displayedItems
         if !items.isEmpty {
             openItem(items[clampedIndex(for: items)])
-        } else if let directKey = parsedDirectKey {
+        } else if let target = parsedDirectTarget {
             dismissOverlay()
-            onOpenByKey(directKey, nil, "Task")
+            onOpenByKey(target.ticketKey, nil, "Task", target.commentID)
         }
     }
 
     private func openItem(_ item: QuickOpenItem) {
+        let commentID = item.source == .directKey ? parsedDirectTarget?.commentID : nil
         dismissOverlay()
         if let preview = item.previewTicket {
-            onOpenTicket(preview)
+            onOpenTicket(preview, commentID)
         } else {
-            let summary = item.source == .directKey && item.summary == "Open ticket in new tab"
+            let syntheticSummaries: Set<String> = [
+                "Open ticket in new tab",
+                "Extracted from Jira URL",
+                "Jump to comment from Jira URL"
+            ]
+            let summary = item.source == .directKey && item.summary.map(syntheticSummaries.contains) == true
                 ? nil
                 : item.summary
-            onOpenByKey(item.key, summary, item.issueTypeName)
+            onOpenByKey(item.key, summary, item.issueTypeName, commentID)
         }
     }
 

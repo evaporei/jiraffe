@@ -405,4 +405,50 @@ struct TicketDetailTests {
         #expect(detail.linkedIssues[1].status.name == "Triage")
         #expect(detail.linkedIssues[1].assignee?.displayName == "Sam Kim")
     }
+
+    @Test("Parses Jira inlineCard, blockCard, and bare URLs with clean ticket/comment link labels")
+    func parsesSmartCardsAndLinkifiesBareURLs() {
+        let adfJSON = """
+        {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "See " },
+                {
+                  "type": "inlineCard",
+                  "attrs": { "url": "https://your-domain.atlassian.net/browse/DEMO-10274?focusedCommentId=8899" }
+                }
+              ]
+            },
+            {
+              "type": "blockCard",
+              "attrs": { "url": "https://your-domain.atlassian.net/jira/software/c/projects/DEMO/boards/42?selectedIssue=DEVOPS-869" }
+            }
+          ]
+        }
+        """
+
+        let blocks = ADFParser.parseDocument(from: Data(adfJSON.utf8))
+        #expect(blocks.count == 2)
+        if case .paragraph(_, let md0) = blocks[0] {
+            #expect(md0 == "See [DEMO-10274 (comment)](https://your-domain.atlassian.net/browse/DEMO-10274?focusedCommentId=8899)")
+        } else {
+            Issue.record("Expected inlineCard paragraph")
+        }
+        if case .paragraph(_, let md1) = blocks[1] {
+            #expect(md1 == "[DEVOPS-869](https://your-domain.atlassian.net/jira/software/c/projects/DEMO/boards/42?selectedIssue=DEVOPS-869)")
+        } else {
+            Issue.record("Expected blockCard paragraph")
+        }
+
+        // Bare URL linkification preserves existing links & inline code
+        let raw = "Check https://your-domain.atlassian.net/browse/DEMO-10567#comment-42. Ignore `https://your-domain.atlassian.net/browse/DEMO-1` and [existing](https://example.com)."
+        let linkified = ADFParser.linkifyBareURLs(raw)
+        #expect(linkified.contains("[DEMO-10567 (comment)](https://your-domain.atlassian.net/browse/DEMO-10567#comment-42)."))
+        #expect(linkified.contains("`https://your-domain.atlassian.net/browse/DEMO-1`"))
+        #expect(linkified.contains("[existing](https://example.com)"))
+    }
 }

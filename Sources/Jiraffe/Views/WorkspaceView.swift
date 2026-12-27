@@ -25,11 +25,16 @@ struct WorkspaceView: View {
                     isPresented: $showQuickOpen,
                     tabStore: tabStore,
                     boardViewModel: viewModel,
-                    onOpenTicket: { ticket in
-                        openTicket(ticket)
+                    onOpenTicket: { ticket, commentID in
+                        openTicket(ticket, commentID: commentID)
                     },
-                    onOpenByKey: { key, summary, issueType in
-                        tabStore.openTicket(key: key, summary: summary, issueTypeName: issueType)
+                    onOpenByKey: { key, summary, issueType, commentID in
+                        tabStore.openTicket(
+                            key: key,
+                            summary: summary,
+                            issueTypeName: issueType,
+                            commentID: commentID
+                        )
                     }
                 )
                 .zIndex(100)
@@ -146,8 +151,21 @@ struct WorkspaceView: View {
                 boardViewModel: viewModel,
                 estimationFieldId: viewModel.snapshot?.estimationFieldId,
                 browseURL: browseURL(forKey: key),
-                onOpenRelatedTicket: { relatedKey, relatedSummary, issueType in
-                    tabStore.openTicket(key: relatedKey, summary: relatedSummary, issueTypeName: issueType)
+                pendingCommentFocus: tabStore.pendingCommentFocus,
+                onConsumeCommentFocus: {
+                    tabStore.clearPendingCommentFocus(for: key)
+                },
+                onOpenRelatedTicket: { relatedKey, relatedSummary, issueType, commentID in
+                    if relatedKey.caseInsensitiveCompare(key) == .orderedSame, let commentID {
+                        tabStore.focusComment(ticketKey: relatedKey, commentID: commentID)
+                    } else {
+                        tabStore.openTicket(
+                            key: relatedKey,
+                            summary: relatedSummary,
+                            issueTypeName: issueType,
+                            commentID: commentID
+                        )
+                    }
                 },
                 onDetailLoaded: { detail in
                     tabStore.updateTicketTab(from: detail)
@@ -167,9 +185,12 @@ struct WorkspaceView: View {
         }
     }
 
-    private func openTicket(_ ticket: Ticket) {
+    private func openTicket(_ ticket: Ticket, commentID: String? = nil) {
         ticketDetailStore.seedPreview(ticket)
         tabStore.openTicket(ticket)
+        if let commentID, !commentID.isEmpty {
+            tabStore.focusComment(ticketKey: ticket.key, commentID: commentID)
+        }
     }
 
     private func closeTicketTab(_ tab: SidebarTab) {
