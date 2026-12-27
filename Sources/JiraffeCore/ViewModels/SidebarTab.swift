@@ -281,6 +281,51 @@ public final class TabWorkspaceStore {
         persist()
     }
 
+    public func moveTicketTabs(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var reorderedTickets = ticketTabs
+        let validOffsets = source.filter { reorderedTickets.indices.contains($0) }.sorted()
+        guard !validOffsets.isEmpty else { return }
+
+        let clampedDestination = max(0, min(destination, reorderedTickets.count))
+        let moving = validOffsets.map { reorderedTickets[$0] }
+        for offset in validOffsets.reversed() {
+            reorderedTickets.remove(at: offset)
+        }
+
+        let removedBeforeDestination = validOffsets.filter { $0 < clampedDestination }.count
+        let insertionIndex = max(0, min(clampedDestination - removedBeforeDestination, reorderedTickets.count))
+        reorderedTickets.insert(contentsOf: moving, at: insertionIndex)
+
+        let updatedTabs = boardTabs + reorderedTickets
+        guard updatedTabs != tabs else { return }
+        tabs = updatedTabs
+        persist()
+    }
+
+    public func canMoveTicketTabUp(_ tabID: SidebarTab.ID) -> Bool {
+        guard let index = ticketTabs.firstIndex(where: { $0.id == tabID }) else { return false }
+        return index > 0
+    }
+
+    public func canMoveTicketTabDown(_ tabID: SidebarTab.ID) -> Bool {
+        let tickets = ticketTabs
+        guard let index = tickets.firstIndex(where: { $0.id == tabID }) else { return false }
+        return index < tickets.count - 1
+    }
+
+    public func moveTicketTabUp(_ tabID: SidebarTab.ID) {
+        guard let index = ticketTabs.firstIndex(where: { $0.id == tabID }), index > 0 else { return }
+        moveTicketTabs(fromOffsets: IndexSet(integer: index), toOffset: index - 1)
+    }
+
+    public func moveTicketTabDown(_ tabID: SidebarTab.ID) {
+        let tickets = ticketTabs
+        guard let index = tickets.firstIndex(where: { $0.id == tabID }), index < tickets.count - 1 else {
+            return
+        }
+        moveTicketTabs(fromOffsets: IndexSet(integer: index), toOffset: index + 2)
+    }
+
     public func syncPrimaryBoardTab(board: BoardSummary) {
         let updated = SidebarTab.boardTab(
             boardId: board.id,

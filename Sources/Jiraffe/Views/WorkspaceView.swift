@@ -78,6 +78,20 @@ struct WorkspaceView: View {
                     )
                     .tag(tab.id)
                     .contextMenu {
+                        if tabStore.ticketTabs.count > 1 {
+                            Button("Move Up") {
+                                tabStore.moveTicketTabUp(tab.id)
+                            }
+                            .disabled(!tabStore.canMoveTicketTabUp(tab.id))
+
+                            Button("Move Down") {
+                                tabStore.moveTicketTabDown(tab.id)
+                            }
+                            .disabled(!tabStore.canMoveTicketTabDown(tab.id))
+
+                            Divider()
+                        }
+
                         Button("Close Tab") {
                             closeTicketTab(tab)
                         }
@@ -87,6 +101,9 @@ struct WorkspaceView: View {
                             }
                         }
                     }
+                }
+                .onMove { source, destination in
+                    tabStore.moveTicketTabs(fromOffsets: source, toOffset: destination)
                 }
             } header: {
                 HStack {

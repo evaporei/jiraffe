@@ -1,3 +1,4 @@
+import Foundation
 @testable import JiraffeCore
 import Testing
 
@@ -60,5 +61,48 @@ struct TabWorkspaceStoreTests {
         #expect(store.ticketTabs.isEmpty)
         #expect(store.selectedTabID == boardID)
         #expect(!store.canCloseSelectedTab)
+    }
+
+    @Test("Reorders ticket tabs via drag offsets and up/down helpers while persisting order")
+    @MainActor
+    func reordersAndPersistsTicketTabs() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tab-reorder-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+        let store = TabWorkspaceStore(persistenceStore: persistence)
+
+        store.openTicket(key: "DEMO-1", summary: "First")
+        store.openTicket(key: "DEMO-2", summary: "Second")
+        store.openTicket(key: "DEMO-3", summary: "Third")
+        store.openTicket(key: "DEMO-4", summary: "Fourth")
+
+        // Drag first ticket (index 0) after third ticket (toOffset: 3)
+        store.moveTicketTabs(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        #expect(store.ticketTabs.map { $0.title } == ["DEMO-2", "DEMO-3", "DEMO-1", "DEMO-4"])
+        #expect(store.boardTabs.count == 1)
+        #expect(store.selectedTabID == "ticket-DEMO-4")
+
+        // Drag last ticket (index 3) to top (toOffset: 0)
+        store.moveTicketTabs(fromOffsets: IndexSet(integer: 3), toOffset: 0)
+        #expect(store.ticketTabs.map { $0.title } == ["DEMO-4", "DEMO-2", "DEMO-3", "DEMO-1"])
+
+        // Up/down helpers & bounds checks
+        #expect(!store.canMoveTicketTabUp("ticket-DEMO-4"))
+        #expect(store.canMoveTicketTabDown("ticket-DEMO-4"))
+        #expect(store.canMoveTicketTabUp("ticket-DEMO-1"))
+        #expect(!store.canMoveTicketTabDown("ticket-DEMO-1"))
+
+        store.moveTicketTabDown("ticket-DEMO-4")
+        #expect(store.ticketTabs.map { $0.title } == ["DEMO-2", "DEMO-4", "DEMO-3", "DEMO-1"])
+
+        store.moveTicketTabUp("ticket-DEMO-1")
+        #expect(store.ticketTabs.map { $0.title } == ["DEMO-2", "DEMO-4", "DEMO-1", "DEMO-3"])
+
+        // Reloading from persistence restores the reordered ticket tabs
+        let reloaded = TabWorkspaceStore(persistenceStore: persistence)
+        #expect(reloaded.ticketTabs.map { $0.title } == ["DEMO-2", "DEMO-4", "DEMO-1", "DEMO-3"])
+        #expect(reloaded.selectedTabID == "ticket-DEMO-4")
     }
 }
