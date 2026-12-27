@@ -12,7 +12,10 @@ struct TicketDetailView: View {
     let onCloseTab: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
-    @State private var showEmptyFields = false
+    @Environment(InspectorLayoutStore.self) private var inspectorLayoutStore
+    @State private var showMoreDetails = false
+    @State private var draggedFieldID: String?
+    @State private var dropTargetFieldID: String?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -34,12 +37,74 @@ struct TicketDetailView: View {
         entry.detail?.status ?? entry.preview?.status
     }
 
+    private var priorityName: String? {
+        entry.detail?.priorityName ?? entry.preview?.priorityName
+    }
+
     private var formattedStoryPoints: String? {
         entry.detail?.formattedStoryPoints ?? entry.preview?.formattedStoryPoints
     }
 
     private var assignee: Assignee? {
         entry.detail?.assignee ?? entry.preview?.assignee
+    }
+
+    private var reporter: Assignee? {
+        entry.detail?.reporter
+    }
+
+    private var labels: [String] {
+        entry.detail?.labels ?? []
+    }
+
+    private var dynamicFieldsByID: [String: DynamicIssueField] {
+        Dictionary(
+            uniqueKeysWithValues: (entry.detail?.dynamicFields ?? []).map { ($0.id, $0) }
+        )
+    }
+
+    private var allInspectorDescriptors: [InspectorFieldDescriptor] {
+        var descriptors: [InspectorFieldDescriptor] = [
+            InspectorFieldDescriptor(
+                id: InspectorBuiltinFieldID.priority,
+                name: "Priority",
+                hasValue: priorityName != nil
+            ),
+            InspectorFieldDescriptor(
+                id: InspectorBuiltinFieldID.labels,
+                name: "Labels",
+                hasValue: !labels.isEmpty
+            ),
+            InspectorFieldDescriptor(
+                id: InspectorBuiltinFieldID.assignee,
+                name: "Assignee",
+                hasValue: assignee != nil
+            ),
+            InspectorFieldDescriptor(
+                id: InspectorBuiltinFieldID.reporter,
+                name: "Reporter",
+                hasValue: reporter != nil
+            ),
+            InspectorFieldDescriptor(
+                id: InspectorBuiltinFieldID.storyPoints,
+                name: "Story Points",
+                hasValue: formattedStoryPoints != nil
+            )
+        ]
+
+        for field in entry.detail?.dynamicFields ?? [] {
+            // Populated rich-text fields render as full-width cards in the main column.
+            if field.value?.isRichText == true { continue }
+            descriptors.append(
+                InspectorFieldDescriptor(
+                    id: field.id,
+                    name: field.name,
+                    hasValue: field.hasValue,
+                    isSprintField: field.isSprintField
+                )
+            )
+        }
+        return descriptors
     }
 
     var body: some View {
@@ -291,108 +356,278 @@ struct TicketDetailView: View {
     }
 
     private var inspectorColumn: some View {
-        VStack(alignment: .leading, spacing: metrics.pt(14)) {
-            detailCard(title: "Details", systemImage: "info.circle") {
-                VStack(alignment: .leading, spacing: metrics.pt(12)) {
-                    if let status {
-                        inspectorField("Status") {
-                            StatusBadgeView(status: status)
-                        }
-                    }
+        let descriptors = allInspectorDescriptors
+        let partitioned = inspectorLayoutStore.partition(descriptors)
+        let visiblePinnedIDs = partitioned.pinned.map(\.id)
 
-                    inspectorField("Story Points") {
-                        StoryPointsBadgeView(formattedPoints: formattedStoryPoints)
-                    }
-
-                    if let priority = entry.detail?.priorityName ?? entry.preview?.priorityName {
-                        inspectorField("Priority") {
-                            HStack(spacing: metrics.pt(6)) {
-                                PriorityIconView(priorityName: priority, showsHoverTooltip: false)
-                                Text(priority)
-                                    .font(metrics.callout)
+        return VStack(alignment: .leading, spacing: metrics.pt(14)) {
+            VStack(alignment: .leading, spacing: metrics.pt(10)) {
+                // Details header + layout reset menu
+                HStack(spacing: metrics.pt(6)) {
+                    Image(systemName: "info.circle")
+                        .font(metrics.font(11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Details")
+                        .font(metrics.font(12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if inspectorLayoutStore.hasCustomizedLayout {
+                        Menu {
+                            Button("Reset Default Field Order") {
+                                inspectorLayoutStore.resetToDefaults()
                             }
-                        }
-                    }
-
-                    inspectorField("Assignee") {
-                        HStack(spacing: metrics.pt(7)) {
-                            AvatarView(assignee: assignee, size: metrics.pt(20))
-                            Text(assignee?.displayName ?? "Unassigned")
-                                .font(metrics.callout)
-                                .foregroundStyle(assignee == nil ? .tertiary : .primary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    if let reporter = entry.detail?.reporter {
-                        inspectorField("Reporter") {
-                            HStack(spacing: metrics.pt(7)) {
-                                AvatarView(assignee: reporter, size: metrics.pt(20))
-                                Text(reporter.displayName)
-                                    .font(metrics.callout)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    if let labels = entry.detail?.labels, !labels.isEmpty {
-                        inspectorField("Labels") {
-                            LabelWrapView(labels: labels)
-                        }
-                    }
-
-                    // Dynamic populated fields discovered from Jira editmeta
-                    if let dynamicFields = entry.detail?.populatedInspectorFields, !dynamicFields.isEmpty {
-                        Divider()
-                        ForEach(dynamicFields) { field in
-                            inspectorField(field.name) {
-                                dynamicFieldValueView(field.value)
-                            }
-                        }
-                    }
-
-                    if let created = entry.detail?.created {
-                        Divider()
-                        inspectorField("Created") {
-                            Text(created.formatted(date: .abbreviated, time: .shortened))
-                                .font(metrics.caption)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(metrics.font(11, weight: .semibold))
                                 .foregroundStyle(.secondary)
+                                .frame(width: metrics.pt(20), height: metrics.pt(18))
+                                .contentShape(Rectangle())
                         }
-                    }
-
-                    if let updated = entry.detail?.updated {
-                        inspectorField("Updated") {
-                            Text(updated.formatted(date: .abbreviated, time: .shortened))
-                                .font(metrics.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if let emptyFields = entry.detail?.emptyDynamicFields, !emptyFields.isEmpty {
-                        Divider()
-                        DisclosureGroup(
-                            isExpanded: $showEmptyFields,
-                            content: {
-                                VStack(alignment: .leading, spacing: metrics.pt(10)) {
-                                    ForEach(emptyFields) { field in
-                                        inspectorField(field.name) {
-                                            Text("None")
-                                                .font(metrics.callout)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                    }
-                                }
-                                .padding(.top, metrics.pt(8))
-                            },
-                            label: {
-                                Text("Empty fields (\(emptyFields.count))")
-                                    .font(metrics.font(11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                        )
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Details layout options")
                     }
                 }
+
+                // Status stays anchored at the top like Jira's sidebar
+                if let status {
+                    VStack(alignment: .leading, spacing: metrics.pt(4)) {
+                        Text("Status")
+                            .font(metrics.font(11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        StatusBadgeView(status: status)
+                    }
+                    Divider()
+                }
+
+                // 1. Pinned fields (always visible in user's exact drag/menu order, even when empty)
+                VStack(alignment: .leading, spacing: metrics.pt(6)) {
+                    ForEach(Array(partitioned.pinned.enumerated()), id: \.element.id) { index, field in
+                        InspectorFieldRowView(
+                            field: field,
+                            isPinned: true,
+                            canMoveUp: index > 0,
+                            canMoveDown: index < partitioned.pinned.count - 1,
+                            isDropTarget: dropTargetFieldID == field.id && draggedFieldID != field.id,
+                            onPinToggle: {
+                                inspectorLayoutStore.unpin(field.id, availableFields: descriptors)
+                            },
+                            onMoveUp: {
+                                inspectorLayoutStore.moveUp(
+                                    field.id,
+                                    visiblePinnedIDs: visiblePinnedIDs,
+                                    availableFields: descriptors
+                                )
+                            },
+                            onMoveDown: {
+                                inspectorLayoutStore.moveDown(
+                                    field.id,
+                                    visiblePinnedIDs: visiblePinnedIDs,
+                                    availableFields: descriptors
+                                )
+                            },
+                            onMoveToTop: {
+                                inspectorLayoutStore.moveToTop(field.id, availableFields: descriptors)
+                            }
+                        ) {
+                            inspectorValueView(for: field)
+                        }
+                        .draggable(field.id) {
+                            Text(field.name)
+                                .font(metrics.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                                .onAppear { draggedFieldID = field.id }
+                        }
+                        .dropDestination(for: String.self) { items, _ in
+                            defer {
+                                draggedFieldID = nil
+                                dropTargetFieldID = nil
+                            }
+                            guard let sourceID = items.first, sourceID != field.id else { return false }
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                inspectorLayoutStore.move(
+                                    fromID: sourceID,
+                                    toID: field.id,
+                                    availableFields: descriptors
+                                )
+                            }
+                            return true
+                        } isTargeted: { targeted in
+                            if targeted {
+                                dropTargetFieldID = field.id
+                            } else if dropTargetFieldID == field.id {
+                                dropTargetFieldID = nil
+                            }
+                        }
+                    }
+                }
+
+                // 2. Other populated (unpinned) fields — visible with one-click Pin
+                if !partitioned.otherPopulated.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: metrics.pt(6)) {
+                        ForEach(partitioned.otherPopulated) { field in
+                            InspectorFieldRowView(
+                                field: field,
+                                isPinned: false,
+                                canMoveUp: false,
+                                canMoveDown: false,
+                                isDropTarget: false,
+                                onPinToggle: {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        inspectorLayoutStore.pin(field.id, availableFields: descriptors)
+                                    }
+                                },
+                                onMoveUp: {},
+                                onMoveDown: {},
+                                onMoveToTop: {}
+                            ) {
+                                inspectorValueView(for: field)
+                            }
+                        }
+                    }
+                }
+
+                // 3. Created / Updated timestamps
+                if entry.detail?.created != nil || entry.detail?.updated != nil {
+                    Divider()
+                    VStack(alignment: .leading, spacing: metrics.pt(8)) {
+                        if let created = entry.detail?.created {
+                            VStack(alignment: .leading, spacing: metrics.pt(2)) {
+                                Text("Created")
+                                    .font(metrics.font(11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Text(created.formatted(date: .abbreviated, time: .shortened))
+                                    .font(metrics.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let updated = entry.detail?.updated {
+                            VStack(alignment: .leading, spacing: metrics.pt(2)) {
+                                Text("Updated")
+                                    .font(metrics.font(11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Text(updated.formatted(date: .abbreviated, time: .shortened))
+                                    .font(metrics.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // 4. "Show more details" / "Show less details" (matching Jira web)
+                if !partitioned.moreEmpty.isEmpty {
+                    Divider()
+                    if showMoreDetails {
+                        VStack(alignment: .leading, spacing: metrics.pt(6)) {
+                            ForEach(partitioned.moreEmpty) { field in
+                                InspectorFieldRowView(
+                                    field: field,
+                                    isPinned: false,
+                                    canMoveUp: false,
+                                    canMoveDown: false,
+                                    isDropTarget: false,
+                                    onPinToggle: {
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            inspectorLayoutStore.pin(field.id, availableFields: descriptors)
+                                        }
+                                    },
+                                    onMoveUp: {},
+                                    onMoveDown: {},
+                                    onMoveToTop: {}
+                                ) {
+                                    Text("None")
+                                        .font(metrics.callout)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showMoreDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: metrics.pt(4)) {
+                            Text(showMoreDetails ? "Show less details" : "Show more details (\(partitioned.moreEmpty.count))")
+                                .font(metrics.font(11.5, weight: .medium))
+                            Spacer()
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, metrics.pt(2))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(metrics.pt(14))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func inspectorValueView(for field: InspectorFieldDescriptor) -> some View {
+        switch field.id {
+        case InspectorBuiltinFieldID.priority:
+            if let priorityName {
+                HStack(spacing: metrics.pt(6)) {
+                    PriorityIconView(priorityName: priorityName, showsHoverTooltip: false)
+                    Text(priorityName)
+                        .font(metrics.callout)
+                }
+            } else {
+                Text("None")
+                    .font(metrics.callout)
+                    .foregroundStyle(.tertiary)
+            }
+
+        case InspectorBuiltinFieldID.labels:
+            if !labels.isEmpty {
+                LabelWrapView(labels: labels)
+            } else {
+                Text("None")
+                    .font(metrics.callout)
+                    .foregroundStyle(.tertiary)
+            }
+
+        case InspectorBuiltinFieldID.assignee:
+            HStack(spacing: metrics.pt(7)) {
+                AvatarView(assignee: assignee, size: metrics.pt(20))
+                Text(assignee?.displayName ?? "Unassigned")
+                    .font(metrics.callout)
+                    .foregroundStyle(assignee == nil ? .tertiary : .primary)
+                    .lineLimit(1)
+            }
+
+        case InspectorBuiltinFieldID.reporter:
+            if let reporter {
+                HStack(spacing: metrics.pt(7)) {
+                    AvatarView(assignee: reporter, size: metrics.pt(20))
+                    Text(reporter.displayName)
+                        .font(metrics.callout)
+                        .lineLimit(1)
+                }
+            } else {
+                Text("None")
+                    .font(metrics.callout)
+                    .foregroundStyle(.tertiary)
+            }
+
+        case InspectorBuiltinFieldID.storyPoints:
+            StoryPointsBadgeView(formattedPoints: formattedStoryPoints)
+
+        default:
+            dynamicFieldValueView(dynamicFieldsByID[field.id]?.value)
         }
     }
 
@@ -462,18 +697,6 @@ struct TicketDetailView: View {
         )
     }
 
-    private func inspectorField<Content: View>(
-        _ label: String,
-        @ViewBuilder value: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: metrics.pt(4)) {
-            Text(label)
-                .font(metrics.font(11, weight: .medium))
-                .foregroundStyle(.secondary)
-            value()
-        }
-    }
-
     private func copyToPasteboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -481,10 +704,116 @@ struct TicketDetailView: View {
     }
 }
 
+private struct InspectorFieldRowView<ValueContent: View>: View {
+    let field: InspectorFieldDescriptor
+    let isPinned: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let isDropTarget: Bool
+    let onPinToggle: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onMoveToTop: () -> Void
+    @ViewBuilder let valueContent: () -> ValueContent
+
+    @Environment(ZoomController.self) private var zoomController
+    @State private var isHovered = false
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: metrics.pt(3)) {
+            HStack(spacing: metrics.pt(4)) {
+                Text(field.name)
+                    .font(metrics.font(11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if isHovered {
+                    if isPinned {
+                        HStack(spacing: metrics.pt(4)) {
+                            Image(systemName: "line.3.horizontal")
+                                .font(metrics.font(9.5, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                                .help("Drag to reorder")
+
+                            Menu {
+                                Button("Move Up", action: onMoveUp)
+                                    .disabled(!canMoveUp)
+                                Button("Move Down", action: onMoveDown)
+                                    .disabled(!canMoveDown)
+                                Button("Move to Top", action: onMoveToTop)
+                                    .disabled(!canMoveUp)
+                                Divider()
+                                Button("Unpin Field", action: onPinToggle)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(metrics.font(10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: metrics.pt(18), height: metrics.pt(14))
+                                    .contentShape(Rectangle())
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Reorder or unpin \(field.name)")
+                        }
+                    } else {
+                        Button(action: onPinToggle) {
+                            Image(systemName: "pin")
+                                .font(metrics.font(10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: metrics.pt(18), height: metrics.pt(14))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Pin \(field.name) to Details")
+                    }
+                }
+            }
+
+            valueContent()
+        }
+        .padding(.horizontal, metrics.pt(6))
+        .padding(.vertical, metrics.pt(4))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            isHovered ? Color.primary.opacity(0.05) : Color.clear,
+            in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+        )
+        .overlay(alignment: .top) {
+            if isDropTarget {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.accentColor)
+                    .frame(height: 2)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            if isPinned {
+                Button("Move Up", action: onMoveUp)
+                    .disabled(!canMoveUp)
+                Button("Move Down", action: onMoveDown)
+                    .disabled(!canMoveDown)
+                Button("Move to Top", action: onMoveToTop)
+                    .disabled(!canMoveUp)
+                Divider()
+                Button("Unpin Field", action: onPinToggle)
+            } else {
+                Button("Pin to Details", action: onPinToggle)
+            }
+        }
+    }
+}
+
 private struct LabelWrapView: View {
     let labels: [String]
     @Environment(ZoomController.self) private var zoomController
-    @State private var showEmptyFields = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -507,7 +836,6 @@ private struct LabelWrapView: View {
 private struct RichBlocksView: View {
     let blocks: [RichBlock]
     @Environment(ZoomController.self) private var zoomController
-    @State private var showEmptyFields = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics

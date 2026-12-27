@@ -32,6 +32,14 @@ public struct PersistedBacklogState: Sendable, Equatable, Codable {
     }
 }
 
+public struct PersistedInspectorLayout: Sendable, Equatable, Codable {
+    public let pinnedFieldIDs: [String]
+
+    public init(pinnedFieldIDs: [String]) {
+        self.pinnedFieldIDs = pinnedFieldIDs
+    }
+}
+
 public struct PersistedTicketCacheEntry: Sendable, Equatable, Codable {
     public let key: String
     public let preview: Ticket?
@@ -103,6 +111,22 @@ public struct PersistenceStore: Sendable {
 
     public func saveTicketCache(_ cache: [String: PersistedTicketCacheEntry]) {
         save(cache, filename: "tickets-cache.json")
+    }
+
+    // MARK: - Inspector Field Layout
+
+    public func loadInspectorLayout() -> PersistedInspectorLayout? {
+        load(PersistedInspectorLayout.self, filename: "inspector-layout.json")
+    }
+
+    public func saveInspectorLayout(_ layout: PersistedInspectorLayout) {
+        save(layout, filename: "inspector-layout.json")
+    }
+
+    public func clearInspectorLayout() {
+        guard isEnabled, let dir = baseDirectoryURL else { return }
+        let fileURL = dir.appendingPathComponent("inspector-layout.json")
+        try? FileManager.default.removeItem(at: fileURL)
     }
 
     // MARK: - File I/O

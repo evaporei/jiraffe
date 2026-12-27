@@ -116,6 +116,7 @@ struct JiraffeApp: App {
     @State private var tabStore = TabWorkspaceStore()
     @State private var viewModel = BacklogViewModel()
     @State private var ticketDetailStore = TicketDetailStore()
+    @State private var inspectorLayoutStore = InspectorLayoutStore()
     @State private var zoomController = ZoomController()
     @State private var showSettingsSheet = false
 
@@ -128,6 +129,7 @@ struct JiraffeApp: App {
                 showSettingsSheet: $showSettingsSheet
             )
             .environment(zoomController)
+            .environment(inspectorLayoutStore)
             .frame(minWidth: 920, minHeight: 520)
             .onAppear {
                 appDelegate.onCommandEqualsZoomIn = { [zoomController] in

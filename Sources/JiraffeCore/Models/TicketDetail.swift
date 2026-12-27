@@ -74,17 +74,33 @@ public struct DynamicIssueField: Sendable, Equatable, Identifiable, Codable {
     public let name: String
     public let value: DynamicFieldValue?
     public let isRichTextField: Bool
+    public let isSprintField: Bool
 
     public init(
         id: String,
         name: String,
         value: DynamicFieldValue?,
-        isRichTextField: Bool = false
+        isRichTextField: Bool = false,
+        isSprintField: Bool = false
     ) {
         self.id = id
         self.name = name
         self.value = value
         self.isRichTextField = isRichTextField
+        self.isSprintField = isSprintField
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, value, isRichTextField, isSprintField
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.value = try c.decodeIfPresent(DynamicFieldValue.self, forKey: .value)
+        self.isRichTextField = try c.decodeIfPresent(Bool.self, forKey: .isRichTextField) ?? false
+        self.isSprintField = try c.decodeIfPresent(Bool.self, forKey: .isSprintField) ?? false
     }
 
     public var hasValue: Bool {

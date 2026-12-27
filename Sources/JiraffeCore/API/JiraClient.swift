@@ -574,7 +574,8 @@ public struct JiraClient: Sendable {
                     id: fieldId,
                     name: displayName,
                     value: parsedValue,
-                    isRichTextField: isRichTextField || (parsedValue?.isRichText == true)
+                    isRichTextField: isRichTextField || (parsedValue?.isRichText == true),
+                    isSprintField: schemaCustom.hasSuffix("gh-sprint")
                 )
             )
         }
