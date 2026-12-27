@@ -4,11 +4,15 @@ import SwiftUI
 
 struct TicketRowView: View {
     let ticket: Ticket
+    let isSelected: Bool
     let browseURL: URL?
+    let onSelect: () -> Void
+    let onClickText: () -> Void
     let onOpenTicket: (Ticket) -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
+    @State private var isTextHovered = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -22,17 +26,30 @@ struct TicketRowView: View {
                     .frame(width: metrics.pt(16), height: metrics.pt(16))
                     .help(ticket.issueTypeName)
 
-                Text(ticket.key)
-                    .font(metrics.mono(12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
+                HStack(spacing: metrics.pt(8)) {
+                    Text(ticket.key)
+                        .font(metrics.mono(12, weight: .medium))
+                        .foregroundStyle(isSelected && isTextHovered ? Color.accentColor : .secondary)
+                        .underline(isSelected && isTextHovered)
+                        .fixedSize()
 
-                Text(ticket.summary)
-                    .font(metrics.body)
-                    .foregroundStyle(ticket.status.category == .done ? .secondary : .primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(ticket.summary)
+                    Text(ticket.summary)
+                        .font(metrics.body)
+                        .foregroundStyle(ticket.status.category == .done ? .secondary : .primary)
+                        .underline(isSelected && isTextHovered)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(isSelected ? "\(ticket.summary) — click again to open" : ticket.summary)
+                }
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isTextHovered = hovering
+                }
+                .onTapGesture {
+                    onClickText()
+                }
+
+                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -50,13 +67,20 @@ struct TicketRowView: View {
         }
         .padding(.horizontal, metrics.pt(14))
         .padding(.vertical, metrics.pt(8))
-        .background(isHovered ? Color.primary.opacity(0.045) : Color.clear)
+        .background(rowBackground)
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 3)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
         }
-        .onTapGesture(count: 2) {
-            onOpenTicket(ticket)
+        .onTapGesture {
+            onSelect()
         }
         .contextMenu {
             Button("Open in Tab") {
@@ -80,6 +104,16 @@ struct TicketRowView: View {
                 }
             }
         }
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return Color.accentColor.opacity(0.14)
+        }
+        if isHovered {
+            return Color.primary.opacity(0.045)
+        }
+        return .clear
     }
 
     private var assigneeColumn: some View {

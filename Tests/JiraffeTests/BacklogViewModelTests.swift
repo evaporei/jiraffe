@@ -131,4 +131,25 @@ struct BacklogViewModelTests {
         #expect(BacklogViewModel.ticketMatches(ticket, query: "bob"))
         #expect(!BacklogViewModel.ticketMatches(ticket, query: "unassigned"))
     }
+
+    @Test("First click highlights ticket; second click on text opens it; clicking another ticket moves highlight")
+    @MainActor
+    func ticketSelectionAndSecondClickOpen() {
+        let vm = BacklogViewModel(persistenceStore: .disabled)
+
+        // First click on ticket A text highlights A without opening
+        #expect(vm.handleTicketTextClick("101") == false)
+        #expect(vm.selectedTicketID == "101")
+
+        // Second click on ticket A text opens A
+        #expect(vm.handleTicketTextClick("101") == true)
+
+        // Clicking ticket B highlights B without opening
+        #expect(vm.handleTicketTextClick("202") == false)
+        #expect(vm.selectedTicketID == "202")
+
+        // Clicking ticket B row keeps it selected; next click on B text opens it
+        vm.selectTicket("202")
+        #expect(vm.handleTicketTextClick("202") == true)
+    }
 }

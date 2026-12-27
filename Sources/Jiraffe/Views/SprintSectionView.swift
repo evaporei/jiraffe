@@ -4,8 +4,11 @@ import SwiftUI
 struct SprintSectionView: View {
     let section: BacklogSection
     let isExpanded: Bool
+    let selectedTicketID: String?
     let onToggle: () -> Void
     let browseURLProvider: (Ticket) -> URL?
+    let onSelectTicket: (Ticket) -> Void
+    let onClickTicketText: (Ticket) -> Void
     let onOpenTicket: (Ticket) -> Void
 
     @Environment(ZoomController.self) private var zoomController
@@ -37,7 +40,10 @@ struct SprintSectionView: View {
                         ForEach(Array(section.tickets.enumerated()), id: \.element.id) { index, ticket in
                             TicketRowView(
                                 ticket: ticket,
+                                isSelected: selectedTicketID == ticket.id,
                                 browseURL: browseURLProvider(ticket),
+                                onSelect: { onSelectTicket(ticket) },
+                                onClickText: { onClickTicketText(ticket) },
                                 onOpenTicket: onOpenTicket
                             )
                             if index < section.tickets.count - 1 {

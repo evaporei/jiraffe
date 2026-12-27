@@ -165,9 +165,18 @@ struct BacklogView: View {
                                 SprintSectionView(
                                     section: section,
                                     isExpanded: viewModel.isSectionExpanded(section),
+                                    selectedTicketID: viewModel.selectedTicketID,
                                     onToggle: { viewModel.toggleSection(section.id) },
                                     browseURLProvider: { ticket in
                                         viewModel.browseURL(for: ticket)
+                                    },
+                                    onSelectTicket: { ticket in
+                                        viewModel.selectTicket(ticket.id)
+                                    },
+                                    onClickTicketText: { ticket in
+                                        if viewModel.handleTicketTextClick(ticket.id) {
+                                            onOpenTicket(ticket)
+                                        }
                                     },
                                     onOpenTicket: onOpenTicket
                                 )
