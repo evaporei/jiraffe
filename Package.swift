@@ -18,7 +18,10 @@ let package = Package(
         .executableTarget(
             name: "Jiraffe",
             dependencies: ["JiraffeCore"],
-            path: "Sources/Jiraffe"
+            path: "Sources/Jiraffe",
+            resources: [
+                .copy("IssueTypeIcons")
+            ]
         ),
         .testTarget(
             name: "JiraffeTests",

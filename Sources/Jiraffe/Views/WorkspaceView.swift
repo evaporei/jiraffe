@@ -197,25 +197,32 @@ private struct SidebarTabRowView: View {
         return false
     }
 
+    @ViewBuilder
     private var tabIcon: some View {
-        Image(systemName: tab.systemImage)
-            .font(metrics.font(12.5))
-            .foregroundStyle(iconColor)
-    }
-
-    private var iconColor: Color {
         switch tab.kind {
         case .board:
-            return .secondary
+            Image(systemName: tab.systemImage)
+                .font(metrics.font(12.5))
+                .foregroundStyle(.secondary)
         case .ticket:
-            switch tab.systemImage {
-            case "ladybug.fill": return .red
-            case "bookmark.fill": return .green
-            case "bolt.fill": return .purple
-            case "sparkles": return .indigo
-            case "checkmark.square.fill": return .blue
-            default: return .secondary
+            if let issueTypeName = tab.issueTypeName {
+                IssueTypeIconView(issueTypeName: issueTypeName, size: metrics.pt(14))
+            } else {
+                Image(systemName: tab.systemImage)
+                    .font(metrics.font(12.5))
+                    .foregroundStyle(fallbackIconColor)
             }
+        }
+    }
+
+    private var fallbackIconColor: Color {
+        switch tab.systemImage {
+        case "ladybug.fill": return .red
+        case "bookmark.fill": return .green
+        case "bolt.fill": return .purple
+        case "sparkles": return .indigo
+        case "checkmark.square.fill": return .blue
+        default: return .secondary
         }
     }
 }

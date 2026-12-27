@@ -9,7 +9,8 @@ echo "Building Jiraffe (release)..."
 swift build -c release ${SWIFT_BUILD_FLAGS:-}
 
 # shellcheck disable=SC2086
-BIN_PATH="$(swift build -c release ${SWIFT_BUILD_FLAGS:-} --show-bin-path)/Jiraffe"
+BIN_DIR="$(swift build -c release ${SWIFT_BUILD_FLAGS:-} --show-bin-path)"
+BIN_PATH="$BIN_DIR/Jiraffe"
 APP_DIR="$ROOT_DIR/build/Jiraffe.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -20,6 +21,10 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$BIN_PATH" "$MACOS_DIR/Jiraffe"
 chmod +x "$MACOS_DIR/Jiraffe"
+
+if [[ -d "$BIN_DIR/Jiraffe_Jiraffe.bundle" ]]; then
+    cp -R "$BIN_DIR/Jiraffe_Jiraffe.bundle" "$RESOURCES_DIR/"
+fi
 
 if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
     cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"

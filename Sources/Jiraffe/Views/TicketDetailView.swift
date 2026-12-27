@@ -117,7 +117,7 @@ struct TicketDetailView: View {
             // Header
             VStack(alignment: .leading, spacing: metrics.pt(8)) {
                 HStack(spacing: metrics.pt(8)) {
-                    IssueTypeIconView(issueTypeName: issueTypeName, size: 14 * metrics.scale)
+                    IssueTypeIconView(issueTypeName: issueTypeName, size: metrics.pt(16))
 
                     Text(ticketKey)
                         .font(metrics.mono(12, weight: .semibold))
@@ -210,7 +210,7 @@ struct TicketDetailView: View {
                                 onOpenRelatedTicket(subtask.key, subtask.summary, subtask.issueTypeName)
                             } label: {
                                 HStack(spacing: metrics.pt(8)) {
-                                    IssueTypeIconView(issueTypeName: subtask.issueTypeName, size: 12 * metrics.scale)
+                                    IssueTypeIconView(issueTypeName: subtask.issueTypeName, size: metrics.pt(14))
                                     Text(subtask.key)
                                         .font(metrics.mono(11, weight: .medium))
                                         .foregroundStyle(.secondary)

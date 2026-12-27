@@ -21,9 +21,12 @@ struct TicketRowView: View {
         HStack(spacing: metrics.pt(12)) {
             // Issue Type + Key + Summary
             HStack(spacing: metrics.pt(8)) {
-                IssueTypeIconView(issueTypeName: ticket.issueTypeName, size: 12 * metrics.scale)
-                    .frame(width: metrics.pt(16), height: metrics.pt(16))
-                    .help(ticket.issueTypeName)
+                IssueTypeIconView(
+                    issueTypeName: ticket.issueTypeName,
+                    size: metrics.pt(15),
+                    showsHoverTooltip: true
+                )
+                .frame(width: metrics.pt(16), height: metrics.pt(16))
 
                 HStack(spacing: metrics.pt(8)) {
                     Text(ticket.key)
@@ -148,33 +151,6 @@ struct TicketRowView: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
-    }
-}
-
-struct IssueTypeIconView: View {
-    let issueTypeName: String
-    var size: CGFloat = 12
-
-    var body: some View {
-        Image(systemName: SidebarTab.symbolName(forIssueType: issueTypeName))
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(Self.color(for: issueTypeName))
-    }
-
-    static func color(for issueTypeName: String) -> Color {
-        let lower = issueTypeName.lowercased()
-        if lower.contains("bug") || lower.contains("defect") {
-            return .red
-        } else if lower.contains("story") {
-            return .green
-        } else if lower.contains("spike") || lower.contains("research") {
-            return .purple
-        } else if lower.contains("epic") {
-            return .indigo
-        } else if lower.contains("task") {
-            return .blue
-        }
-        return .secondary
     }
 }
 

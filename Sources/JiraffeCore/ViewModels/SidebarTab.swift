@@ -12,6 +12,7 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
     public var title: String
     public var subtitle: String?
     public var systemImage: String
+    public var issueTypeName: String?
     public var isPinned: Bool
 
     public init(
@@ -20,6 +21,7 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
         title: String,
         subtitle: String? = nil,
         systemImage: String,
+        issueTypeName: String? = nil,
         isPinned: Bool = false
     ) {
         self.id = id
@@ -27,6 +29,7 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
+        self.issueTypeName = issueTypeName
         self.isPinned = isPinned
     }
 
@@ -56,6 +59,7 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
             title: key,
             subtitle: summary,
             systemImage: Self.symbolName(forIssueType: issueTypeName),
+            issueTypeName: issueTypeName,
             isPinned: false
         )
     }
