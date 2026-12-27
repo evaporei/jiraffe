@@ -9,6 +9,10 @@ struct WorkspaceView: View {
     @Binding var showSettingsSheet: Bool
     @Binding var showQuickOpen: Bool
     let toastMessage: String?
+    let boardSearchTrigger: UUID
+    let ticketFindTrigger: UUID
+    let ticketFindNextTrigger: UUID
+    let ticketFindPreviousTrigger: UUID
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
@@ -165,6 +169,7 @@ struct WorkspaceView: View {
                 ticketDetailStore: ticketDetailStore,
                 tabStore: tabStore,
                 showSettingsSheet: $showSettingsSheet,
+                focusSearchTrigger: boardSearchTrigger,
                 onOpenTicket: { ticket in
                     openTicket(ticket)
                 }
@@ -177,6 +182,9 @@ struct WorkspaceView: View {
                 estimationFieldId: viewModel.snapshot?.estimationFieldId,
                 browseURL: browseURL(forKey: key),
                 pendingCommentFocus: tabStore.pendingCommentFocus,
+                findTrigger: ticketFindTrigger,
+                findNextTrigger: ticketFindNextTrigger,
+                findPreviousTrigger: ticketFindPreviousTrigger,
                 onConsumeCommentFocus: {
                     tabStore.clearPendingCommentFocus(for: key)
                 },

@@ -122,6 +122,10 @@ struct JiraffeApp: App {
     @State private var showQuickOpen = false
     @State private var toastMessage: String?
     @State private var toastDismissTask: Task<Void, Never>?
+    @State private var boardSearchTrigger = UUID()
+    @State private var ticketFindTrigger = UUID()
+    @State private var ticketFindNextTrigger = UUID()
+    @State private var ticketFindPreviousTrigger = UUID()
 
     var body: some Scene {
         WindowGroup {
@@ -131,7 +135,11 @@ struct JiraffeApp: App {
                 ticketDetailStore: ticketDetailStore,
                 showSettingsSheet: $showSettingsSheet,
                 showQuickOpen: $showQuickOpen,
-                toastMessage: toastMessage
+                toastMessage: toastMessage,
+                boardSearchTrigger: boardSearchTrigger,
+                ticketFindTrigger: ticketFindTrigger,
+                ticketFindNextTrigger: ticketFindNextTrigger,
+                ticketFindPreviousTrigger: ticketFindPreviousTrigger
             )
             .environment(zoomController)
             .environment(inspectorLayoutStore)
@@ -155,6 +163,28 @@ struct JiraffeApp: App {
                     copyActiveLink()
                 }
                 .keyboardShortcut("l", modifiers: .command)
+            }
+            CommandGroup(after: .textEditing) {
+                Divider()
+
+                Button("Find…") {
+                    triggerFind()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("Find Next") {
+                    if case .ticket = tabStore.selectedTab?.kind {
+                        ticketFindNextTrigger = UUID()
+                    }
+                }
+                .keyboardShortcut("g", modifiers: .command)
+
+                Button("Find Previous") {
+                    if case .ticket = tabStore.selectedTab?.kind {
+                        ticketFindPreviousTrigger = UUID()
+                    }
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
             }
             CommandGroup(after: .appSettings) {
                 Button("Settings…") {
@@ -214,6 +244,21 @@ struct JiraffeApp: App {
                 }
                 .keyboardShortcut("c", modifiers: [.command, .option])
             }
+        }
+    }
+
+    @MainActor
+    private func triggerFind() {
+        if showQuickOpen {
+            showQuickOpen = false
+        }
+        switch tabStore.selectedTab?.kind {
+        case .board:
+            boardSearchTrigger = UUID()
+        case .ticket:
+            ticketFindTrigger = UUID()
+        case nil:
+            break
         }
     }
 

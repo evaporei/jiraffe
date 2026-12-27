@@ -9,6 +9,9 @@ struct TicketDetailView: View {
     let estimationFieldId: String?
     let browseURL: URL?
     let pendingCommentFocus: CommentFocusRequest?
+    let findTrigger: UUID
+    let findNextTrigger: UUID
+    let findPreviousTrigger: UUID
     let onConsumeCommentFocus: () -> Void
     let onOpenRelatedTicket: (String, String?, String, String?) -> Void
     let onDetailLoaded: (TicketDetail) -> Void
@@ -20,6 +23,11 @@ struct TicketDetailView: View {
     @State private var isLinkedItemsExpanded = true
     @State private var highlightedCommentID: String?
     @State private var highlightClearTask: Task<Void, Never>?
+    @State private var isFindBarVisible = false
+    @State private var findQuery = ""
+    @State private var currentFindMatchIndex = 0
+    @State private var hasMountedFindTriggers = false
+    @FocusState private var isFindFieldFocused: Bool
     @State private var draggedFieldID: String?
     @State private var dropTargetFieldID: String?
     @State private var showStatusPopover = false
@@ -43,6 +51,24 @@ struct TicketDetailView: View {
 
     private var hasActiveInlineEditor: Bool {
         isEditingTitle || isEditingDescription || editingRichFieldID != nil || editingCommentID != nil
+    }
+
+    private var activeFindQuery: String {
+        isFindBarVisible ? findQuery.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
+    private var findMatches: [TicketFindMatch] {
+        guard isFindBarVisible, !activeFindQuery.isEmpty, let detail = entry.detail else {
+            return []
+        }
+        return TicketFindHelper.findMatches(in: detail, query: activeFindQuery)
+    }
+
+    private var activeFindMatch: TicketFindMatch? {
+        let matches = findMatches
+        guard !matches.isEmpty else { return nil }
+        let clamped = min(max(0, currentFindMatchIndex), matches.count - 1)
+        return matches[clamped]
     }
 
     private var metrics: ZoomMetrics {
@@ -150,8 +176,18 @@ struct TicketDetailView: View {
                             .frame(width: metrics.inspectorColumnWidth)
                     }
                     .padding(metrics.pt(20))
+                    .padding(.top, isFindBarVisible ? metrics.pt(40) : 0)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isFindBarVisible {
+                        ticketFindBar(scrollProxy: scrollProxy)
+                            .padding(.top, 12)
+                            .padding(.trailing, 18)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 }
                 .onAppear {
+                    hasMountedFindTriggers = true
                     attemptPendingCommentScroll(using: scrollProxy)
                 }
                 .onChange(of: pendingCommentFocus) { _, _ in
@@ -165,8 +201,25 @@ struct TicketDetailView: View {
                         attemptPendingCommentScroll(using: scrollProxy)
                     }
                 }
+                .onChange(of: findTrigger) { _, _ in
+                    guard hasMountedFindTriggers else { return }
+                    openFindBar()
+                }
+                .onChange(of: findNextTrigger) { _, _ in
+                    guard hasMountedFindTriggers, isFindBarVisible else { return }
+                    stepFindMatch(delta: 1, scrollProxy: scrollProxy)
+                }
+                .onChange(of: findPreviousTrigger) { _, _ in
+                    guard hasMountedFindTriggers, isFindBarVisible else { return }
+                    stepFindMatch(delta: -1, scrollProxy: scrollProxy)
+                }
+                .onChange(of: findQuery) { _, _ in
+                    currentFindMatchIndex = 0
+                    scrollToActiveFindMatch(using: scrollProxy)
+                }
             }
         }
+        .animation(.easeOut(duration: 0.14), value: isFindBarVisible)
         .environment(\.openURL, OpenURLAction { url in
             handleOpenURL(url)
         })
@@ -278,7 +331,7 @@ struct TicketDetailView: View {
                     titleEditorView
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: metrics.pt(8)) {
-                        Text(summary)
+                        highlightedPlainText(summary, query: activeFindQuery)
                             .font(metrics.title2)
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)
@@ -311,6 +364,7 @@ struct TicketDetailView: View {
                     }
                 }
             }
+            .id("ticket-header")
 
             if let error = entry.errorMessage {
                 HStack(spacing: metrics.pt(10)) {
@@ -388,7 +442,12 @@ struct TicketDetailView: View {
                     }
                     .padding(.vertical, metrics.pt(8))
                 } else if let blocks = entry.detail?.descriptionBlocks, !blocks.isEmpty {
-                    RichBlocksView(blocks: blocks)
+                    RichBlocksView(
+                        blocks: blocks,
+                        highlightQuery: activeFindQuery,
+                        blockIDPrefix: "desc",
+                        activeScrollTargetID: activeFindMatch?.scrollTargetID
+                    )
                 } else {
                     Text("No description provided.")
                         .font(metrics.callout)
@@ -438,7 +497,12 @@ struct TicketDetailView: View {
                                     onSave: { saveRichField(field.id) }
                                 )
                             } else {
-                                RichBlocksView(blocks: blocks)
+                                RichBlocksView(
+                                    blocks: blocks,
+                                    highlightQuery: activeFindQuery,
+                                    blockIDPrefix: "rf-\(field.id)",
+                                    activeScrollTargetID: activeFindMatch?.scrollTargetID
+                                )
                             }
                         }
                     }
@@ -458,7 +522,7 @@ struct TicketDetailView: View {
                                     Text(subtask.key)
                                         .font(metrics.mono(11, weight: .medium))
                                         .foregroundStyle(.secondary)
-                                    Text(subtask.summary)
+                                    highlightedPlainText(subtask.summary, query: activeFindQuery)
                                         .font(metrics.callout)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -466,9 +530,17 @@ struct TicketDetailView: View {
                                     StatusBadgeView(status: subtask.status)
                                 }
                                 .padding(.vertical, metrics.pt(7))
+                                .padding(.horizontal, activeFindMatch?.scrollTargetID == "subtask-\(subtask.id)" ? metrics.pt(6) : 0)
+                                .background(
+                                    activeFindMatch?.scrollTargetID == "subtask-\(subtask.id)"
+                                        ? Color.yellow.opacity(0.16)
+                                        : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+                                )
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .id("subtask-\(subtask.id)")
 
                             if index < subtasks.count - 1 {
                                 Divider()
@@ -517,7 +589,9 @@ struct TicketDetailView: View {
     private func commentRowView(_ comment: TicketComment) -> some View {
         let isEditingThis = editingCommentID == comment.id
         let isSavingThis = entry.updatingCommentIDs.contains(comment.id)
-        let isHighlighted = highlightedCommentID == comment.id
+        let isAnchorHighlighted = highlightedCommentID == comment.id
+        let isFindHighlighted = activeFindMatch?.scrollTargetID == "comment-\(comment.id)"
+        let isHighlighted = isAnchorHighlighted || isFindHighlighted
         let isEdited: Bool = {
             guard let created = comment.created, let updated = comment.updated else { return false }
             return updated.timeIntervalSince(created) > 5
@@ -623,18 +697,28 @@ struct TicketDetailView: View {
                     .foregroundStyle(.tertiary)
                     .padding(.leading, metrics.pt(30))
             } else {
-                RichBlocksView(blocks: comment.blocks)
-                    .padding(.leading, metrics.pt(30))
+                RichBlocksView(
+                    blocks: comment.blocks,
+                    highlightQuery: activeFindQuery
+                )
+                .padding(.leading, metrics.pt(30))
             }
         }
         .padding(isHighlighted ? metrics.pt(8) : 0)
         .background(
-            isHighlighted ? Color.accentColor.opacity(0.11) : Color.clear,
+            isAnchorHighlighted
+                ? Color.accentColor.opacity(0.11)
+                : (isFindHighlighted ? Color.yellow.opacity(0.12) : Color.clear),
             in: RoundedRectangle(cornerRadius: metrics.pt(8), style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: metrics.pt(8), style: .continuous)
-                .strokeBorder(isHighlighted ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1.5)
+                .strokeBorder(
+                    isAnchorHighlighted
+                        ? Color.accentColor.opacity(0.65)
+                        : (isFindHighlighted ? Color.orange.opacity(0.55) : Color.clear),
+                    lineWidth: 1.5
+                )
         )
         .animation(.easeInOut(duration: 0.25), value: isHighlighted)
         .contextMenu {
@@ -1188,6 +1272,7 @@ struct TicketDetailView: View {
             // Development section (Pull Requests) below Details
             if entry.detail != nil {
                 developmentCard
+                    .id("development-section")
             }
         }
     }
@@ -1763,6 +1848,8 @@ struct TicketDetailView: View {
                         LinkedIssueRowView(
                             item: item,
                             browseURL: relatedBrowseURL(forKey: item.key),
+                            highlightQuery: activeFindQuery,
+                            isFindActive: activeFindMatch?.scrollTargetID == "linked-\(item.id)",
                             onOpen: {
                                 onOpenRelatedTicket(item.key, item.summary, item.issueTypeName, nil)
                             },
@@ -1770,6 +1857,7 @@ struct TicketDetailView: View {
                                 copyToPasteboard(item.key)
                             }
                         )
+                        .id("linked-\(item.id)")
 
                         if index < linkedIssues.count - 1 {
                             Divider()
@@ -1863,6 +1951,115 @@ struct TicketDetailView: View {
             onConsumeCommentFocus()
             withAnimation(.easeInOut(duration: 0.2)) {
                 scrollProxy.scrollTo("comments-section", anchor: .top)
+            }
+        }
+    }
+
+    private func ticketFindBar(scrollProxy: ScrollViewProxy) -> some View {
+        let matches = findMatches
+        let matchCount = matches.count
+        let displayIndex = matchCount == 0 ? 0 : min(max(0, currentFindMatchIndex), matchCount - 1) + 1
+
+        return HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField("Find in ticket…", text: $findQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .frame(width: 190)
+                .focused($isFindFieldFocused)
+                .onSubmit {
+                    stepFindMatch(delta: 1, scrollProxy: scrollProxy)
+                }
+                .onExitCommand {
+                    closeFindBar()
+                }
+
+            if !activeFindQuery.isEmpty {
+                Text(matchCount == 0 ? "No matches" : "\(displayIndex) of \(matchCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(matchCount == 0 ? .orange : .secondary)
+                    .fixedSize()
+            }
+
+            Divider()
+                .frame(height: 14)
+
+            Button {
+                stepFindMatch(delta: -1, scrollProxy: scrollProxy)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(matchCount == 0)
+            .help("Previous match (⇧⌘G)")
+
+            Button {
+                stepFindMatch(delta: 1, scrollProxy: scrollProxy)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(matchCount == 0)
+            .help("Next match (⌘G)")
+
+            Button {
+                closeFindBar()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Close Find bar (Esc)")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.8), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 4)
+    }
+
+    private func openFindBar() {
+        isFindBarVisible = true
+        isFindFieldFocused = true
+    }
+
+    private func closeFindBar() {
+        isFindBarVisible = false
+        isFindFieldFocused = false
+        findQuery = ""
+        currentFindMatchIndex = 0
+    }
+
+    private func stepFindMatch(delta: Int, scrollProxy: ScrollViewProxy) {
+        let count = findMatches.count
+        guard count > 0 else { return }
+        currentFindMatchIndex = (currentFindMatchIndex + delta + count) % count
+        scrollToActiveFindMatch(using: scrollProxy)
+    }
+
+    private func scrollToActiveFindMatch(using scrollProxy: ScrollViewProxy) {
+        guard let target = activeFindMatch else { return }
+        if target.scrollTargetID.hasPrefix("linked-") && !isLinkedItemsExpanded {
+            isLinkedItemsExpanded = true
+        }
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                scrollProxy.scrollTo(target.scrollTargetID, anchor: .center)
             }
         }
     }
@@ -2029,6 +2226,8 @@ private struct PullRequestRowView: View {
 private struct LinkedIssueRowView: View {
     let item: LinkedIssue
     let browseURL: URL?
+    let highlightQuery: String
+    let isFindActive: Bool
     let onOpen: () -> Void
     let onCopyKey: () -> Void
 
@@ -2061,7 +2260,7 @@ private struct LinkedIssueRowView: View {
                         .underline(isHovered)
                         .fixedSize()
                     if !item.summary.isEmpty {
-                        Text(item.summary)
+                        highlightedPlainText(item.summary, query: highlightQuery)
                             .font(metrics.callout)
                             .foregroundStyle(item.status.category == .done ? .secondary : .primary)
                             .lineLimit(1)
@@ -2111,7 +2310,11 @@ private struct LinkedIssueRowView: View {
             }
             .padding(.horizontal, metrics.pt(10))
             .padding(.vertical, metrics.pt(8))
-            .background(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            .background(
+                isFindActive
+                    ? Color.yellow.opacity(0.16)
+                    : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2292,8 +2495,34 @@ private struct LabelWrapView: View {
     }
 }
 
+private func applyFindHighlight(to attributed: inout AttributedString, query: String) {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !needle.isEmpty else { return }
+    var searchStart = attributed.startIndex
+    while searchStart < attributed.endIndex,
+          let range = attributed[searchStart..<attributed.endIndex].range(
+              of: needle,
+              options: [.caseInsensitive, .diacriticInsensitive]
+          )
+    {
+        attributed[range].backgroundColor = Color.yellow.opacity(0.42)
+        attributed[range].foregroundColor = Color.primary
+        searchStart = range.upperBound
+    }
+}
+
+private func highlightedPlainText(_ source: String, query: String) -> Text {
+    guard !query.isEmpty else { return Text(source) }
+    var attributed = AttributedString(source)
+    applyFindHighlight(to: &attributed, query: query)
+    return Text(attributed)
+}
+
 private struct RichBlocksView: View {
     let blocks: [RichBlock]
+    var highlightQuery: String = ""
+    var blockIDPrefix: String? = nil
+    var activeScrollTargetID: String? = nil
     @Environment(ZoomController.self) private var zoomController
 
     private var metrics: ZoomMetrics {
@@ -2303,7 +2532,15 @@ private struct RichBlocksView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: metrics.pt(10)) {
             ForEach(blocks) { block in
+                let targetID = blockIDPrefix.map { "\($0)-\(block.id)" }
+                let isActiveBlock = targetID != nil && targetID == activeScrollTargetID
                 blockView(block)
+                    .padding(isActiveBlock ? metrics.pt(4) : 0)
+                    .background(
+                        isActiveBlock ? Color.yellow.opacity(0.1) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+                    )
+                    .id(targetID ?? block.id)
             }
         }
         .textSelection(.enabled)
@@ -2360,7 +2597,7 @@ private struct RichBlocksView: View {
                         .foregroundStyle(.secondary)
                 }
                 ScrollView(.horizontal, showsIndicators: true) {
-                    Text(code)
+                    highlightedPlainText(code, query: highlightQuery)
                         .font(metrics.mono(12))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -2432,15 +2669,16 @@ private struct RichBlocksView: View {
 
     private func markdownText(_ source: String) -> Text {
         let linkified = ADFParser.linkifyBareURLs(source)
-        if let attributed = try? AttributedString(
+        if var attributed = try? AttributedString(
             markdown: linkified,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
         ) {
+            applyFindHighlight(to: &attributed, query: highlightQuery)
             return Text(attributed)
         }
-        return Text(source)
+        return highlightedPlainText(source, query: highlightQuery)
     }
 
     private func headingFont(level: Int) -> Font {

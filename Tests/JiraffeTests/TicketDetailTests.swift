@@ -451,4 +451,59 @@ struct TicketDetailTests {
         #expect(linkified.contains("`https://your-domain.atlassian.net/browse/DEMO-1`"))
         #expect(linkified.contains("[existing](https://example.com)"))
     }
+
+    @Test("Finds case-insensitive matches across title, description, linked items, comments, and PRs")
+    func findsInTicketSearchMatches() throws {
+        let prURL = try #require(URL(string: "https://github.com/acme/demo-service/pull/2425"))
+        let detail = TicketDetail(
+            id: "359678",
+            key: "DEMO-10207",
+            summary: "Add Cafe Rapid en-GB fallback",
+            issueTypeName: "Story",
+            status: TicketStatus(name: "Done", category: .done),
+            linkedIssues: [
+                LinkedIssue(
+                    id: "l1",
+                    relationship: "relates to",
+                    key: "DEMO-10001",
+                    summary: "Cafe language headers",
+                    issueTypeName: "Bug",
+                    status: TicketStatus(name: "Open", category: .todo)
+                )
+            ],
+            pullRequests: [
+                DevelopmentPullRequest(
+                    id: "#2425",
+                    title: "Add en-GB to Cafe Rapid",
+                    status: .merged,
+                    url: prURL,
+                    sourceBranch: "feat-cafe-en-gb"
+                )
+            ],
+            descriptionBlocks: [
+                .paragraph(id: "b-0", markdown: "Support Cafe Rapid and café locale matching.")
+            ],
+            comments: [
+                TicketComment(
+                    id: "c1",
+                    author: Assignee(displayName: "Taylor"),
+                    blocks: [.paragraph(id: "c1-0", markdown: "Verified Cafe response in staging.")]
+                )
+            ]
+        )
+
+        let matches = TicketFindHelper.findMatches(in: detail, query: "cafe")
+        // 1 in title + 2 in description (case & diacritic insensitive) + 1 in linked item + 1 in comment + 2 in PR (title + branch)
+        #expect(matches.count == 7)
+        #expect(matches.map(\.scrollTargetID) == [
+            "ticket-header",
+            "desc-b-0",
+            "desc-b-0",
+            "linked-l1",
+            "comment-c1",
+            "development-section",
+            "development-section"
+        ])
+        #expect(TicketFindHelper.findMatches(in: detail, query: "   ").isEmpty)
+    }
 }

@@ -7,9 +7,12 @@ struct BacklogView: View {
     @Bindable var ticketDetailStore: TicketDetailStore
     @Bindable var tabStore: TabWorkspaceStore
     @Binding var showSettingsSheet: Bool
+    let focusSearchTrigger: UUID
     let onOpenTicket: (Ticket) -> Void
 
     @Environment(ZoomController.self) private var zoomController
+    @State private var isSearchPresented = false
+    @State private var hasMounted = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -26,9 +29,17 @@ struct BacklogView: View {
         .navigationSubtitle(viewModel.boardSubtitle)
         .searchable(
             text: $viewModel.searchText,
+            isPresented: $isSearchPresented,
             placement: .toolbar,
-            prompt: "Filter by key, summary, status, or assignee"
+            prompt: "Filter by key, summary, status, or assignee (⌘F)"
         )
+        .onAppear {
+            hasMounted = true
+        }
+        .onChange(of: focusSearchTrigger) { _, _ in
+            guard hasMounted else { return }
+            focusToolbarSearchField()
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 ZoomToolbarBadge()
@@ -270,6 +281,20 @@ struct BacklogView: View {
                 }
             }
         )
+    }
+
+    private func focusToolbarSearchField() {
+        isSearchPresented = true
+        DispatchQueue.main.async {
+            guard let toolbarItems = NSApp.keyWindow?.toolbar?.items else { return }
+            for item in toolbarItems {
+                if let searchItem = item as? NSSearchToolbarItem {
+                    searchItem.beginSearchInteraction()
+                    searchItem.searchField.selectText(nil)
+                    return
+                }
+            }
+        }
     }
 
     private func errorBanner(_ message: String) -> some View {
