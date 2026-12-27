@@ -88,7 +88,10 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
 @MainActor
 @Observable
 public final class TabWorkspaceStore {
+    public static let maxRecentTickets = 15
+
     public private(set) var tabs: [SidebarTab]
+    public private(set) var recentTickets: [RecentTicket]
     public var selectedTabID: SidebarTab.ID? {
         didSet {
             guard !isHydrating, selectedTabID != oldValue else { return }
@@ -104,6 +107,7 @@ public final class TabWorkspaceStore {
         persistenceStore: PersistenceStore = PersistenceStore()
     ) {
         self.persistenceStore = persistenceStore
+        self.recentTickets = persistenceStore.loadRecentTickets()
         if let initialTabs {
             self.tabs = initialTabs
             self.selectedTabID = initialTabs.first?.id
@@ -163,11 +167,29 @@ public final class TabWorkspaceStore {
     }
 
     public func openTicket(_ ticket: Ticket) {
+        recordRecentTicket(
+            key: ticket.key,
+            summary: ticket.summary,
+            issueTypeName: ticket.issueTypeName
+        )
         openOrSelect(SidebarTab.ticketTab(from: ticket))
     }
 
     public func openTicket(key: String, summary: String? = nil, issueTypeName: String = "Task") {
-        openOrSelect(SidebarTab.ticketTab(key: key, summary: summary, issueTypeName: issueTypeName))
+        let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !normalizedKey.isEmpty else { return }
+        recordRecentTicket(
+            key: normalizedKey,
+            summary: summary,
+            issueTypeName: issueTypeName
+        )
+        openOrSelect(
+            SidebarTab.ticketTab(
+                key: normalizedKey,
+                summary: summary,
+                issueTypeName: issueTypeName
+            )
+        )
     }
 
     public func updateTicketTab(from detail: TicketDetail) {
@@ -175,6 +197,8 @@ public final class TabWorkspaceStore {
     }
 
     public func updateTicketTab(key: String, summary: String, issueTypeName: String? = nil) {
+        updateRecentTicketMetadata(key: key, summary: summary, issueTypeName: issueTypeName)
+
         let tabID = "ticket-\(key)"
         guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let resolvedIssueType = issueTypeName ?? tabs[index].issueTypeName ?? "Task"
@@ -186,6 +210,46 @@ public final class TabWorkspaceStore {
         guard tabs[index] != updated else { return }
         tabs[index] = updated
         persist()
+    }
+
+    public func clearRecentTickets() {
+        recentTickets.removeAll()
+        persistenceStore.saveRecentTickets([])
+    }
+
+    private func recordRecentTicket(key: String, summary: String?, issueTypeName: String) {
+        let existing = recentTickets.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })
+        recentTickets.removeAll { $0.key.caseInsensitiveCompare(key) == .orderedSame }
+
+        let resolvedSummary = (summary?.isEmpty == false) ? summary : existing?.summary
+        let resolvedType = (issueTypeName == "Task" && existing != nil) ? existing!.issueTypeName : issueTypeName
+        let entry = RecentTicket(
+            key: key,
+            summary: resolvedSummary,
+            issueTypeName: resolvedType,
+            lastOpenedAt: Date()
+        )
+        recentTickets.insert(entry, at: 0)
+        if recentTickets.count > Self.maxRecentTickets {
+            recentTickets = Array(recentTickets.prefix(Self.maxRecentTickets))
+        }
+        persistenceStore.saveRecentTickets(recentTickets)
+    }
+
+    private func updateRecentTicketMetadata(key: String, summary: String, issueTypeName: String?) {
+        guard let index = recentTickets.firstIndex(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame }) else {
+            return
+        }
+        let existing = recentTickets[index]
+        let updated = RecentTicket(
+            key: existing.key,
+            summary: summary,
+            issueTypeName: issueTypeName ?? existing.issueTypeName,
+            lastOpenedAt: existing.lastOpenedAt
+        )
+        guard existing != updated else { return }
+        recentTickets[index] = updated
+        persistenceStore.saveRecentTickets(recentTickets)
     }
 
     public func closeSelectedTab() {

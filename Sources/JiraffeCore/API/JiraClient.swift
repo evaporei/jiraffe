@@ -439,6 +439,37 @@ public struct JiraClient: Sendable {
         return results
     }
 
+    public func searchIssues(
+        query: String,
+        maxResults: Int = 10,
+        estimationFieldId: String? = nil
+    ) async throws -> [Ticket] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let jql: String
+        if let exactKey = TicketKeyParser.extractKey(from: trimmed) {
+            jql = "key = \"\(exactKey)\""
+        } else {
+            let escaped = trimmed
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            jql = "summary ~ \"\(escaped)\" ORDER BY updated DESC"
+        }
+
+        let resolvedEst = estimationFieldId ?? Self.fallbackEstimationFieldId
+        let fields = "summary,status,assignee,issuetype,priority,parent,\(resolvedEst)"
+        let data = try await getRawData(
+            path: "/rest/api/3/search/jql",
+            queryItems: [
+                URLQueryItem(name: "jql", value: jql),
+                URLQueryItem(name: "maxResults", value: String(maxResults)),
+                URLQueryItem(name: "fields", value: fields)
+            ]
+        )
+        return try Self.decodeSearchIssues(data: data, estimationFieldId: resolvedEst)
+    }
+
     static func deduplicateTransitions(_ transitions: [JiraTransition]) -> [JiraTransition] {
         var chosenByTarget: [String: JiraTransition] = [:]
         var targetOrder: [String] = []
@@ -674,6 +705,17 @@ public struct JiraClient: Sendable {
                 hasParent: dto.fields.parent != nil
             )
             return dto.toDomain(dynamicFields: dynamicFields)
+        } catch {
+            throw JiraClientError.decodingError(error.localizedDescription)
+        }
+    }
+
+    static func decodeSearchIssues(data: Data, estimationFieldId: String) throws -> [Ticket] {
+        let decoder = JSONDecoder()
+        decoder.userInfo[estimationFieldCodingKey] = estimationFieldId
+        do {
+            let dto = try decoder.decode(SearchJQLResponseDTO.self, from: data)
+            return dto.issues.map { $0.toDomain() }
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
@@ -1125,6 +1167,10 @@ private struct SprintDTO: Decodable {
 
 private struct IssuePageDTO: Decodable {
     let total: Int
+    let issues: [IssueDTO]
+}
+
+private struct SearchJQLResponseDTO: Decodable {
     let issues: [IssueDTO]
 }
 

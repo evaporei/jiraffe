@@ -7,16 +7,36 @@ struct WorkspaceView: View {
     @Bindable var viewModel: BacklogViewModel
     @Bindable var ticketDetailStore: TicketDetailStore
     @Binding var showSettingsSheet: Bool
+    @Binding var showQuickOpen: Bool
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 320)
-        } detail: {
-            detailContent
+        ZStack {
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 320)
+            } detail: {
+                detailContent
+            }
+
+            if showQuickOpen {
+                QuickOpenOverlay(
+                    isPresented: $showQuickOpen,
+                    tabStore: tabStore,
+                    boardViewModel: viewModel,
+                    onOpenTicket: { ticket in
+                        openTicket(ticket)
+                    },
+                    onOpenByKey: { key, summary, issueType in
+                        tabStore.openTicket(key: key, summary: summary, issueTypeName: issueType)
+                    }
+                )
+                .zIndex(100)
+                .transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.12), value: showQuickOpen)
         .sheet(isPresented: $showSettingsSheet) {
             SettingsView(
                 activeConfig: viewModel.activeConfig,
@@ -46,29 +66,43 @@ struct WorkspaceView: View {
                 }
             }
 
-            if !tabStore.ticketTabs.isEmpty {
-                Section("Tickets") {
-                    ForEach(tabStore.ticketTabs) { tab in
-                        SidebarTabRowView(
-                            tab: tab,
-                            isSelected: tabStore.selectedTabID == tab.id,
-                            badgeCount: nil,
-                            onClose: {
-                                closeTicketTab(tab)
-                            }
-                        )
-                        .tag(tab.id)
-                        .contextMenu {
-                            Button("Close Tab") {
-                                closeTicketTab(tab)
-                            }
-                            if case .ticket(let key) = tab.kind, let url = browseURL(forKey: key) {
-                                Button("Open in Browser") {
-                                    NSWorkspace.shared.open(url)
-                                }
+            Section {
+                ForEach(tabStore.ticketTabs) { tab in
+                    SidebarTabRowView(
+                        tab: tab,
+                        isSelected: tabStore.selectedTabID == tab.id,
+                        badgeCount: nil,
+                        onClose: {
+                            closeTicketTab(tab)
+                        }
+                    )
+                    .tag(tab.id)
+                    .contextMenu {
+                        Button("Close Tab") {
+                            closeTicketTab(tab)
+                        }
+                        if case .ticket(let key) = tab.kind, let url = browseURL(forKey: key) {
+                            Button("Open in Browser") {
+                                NSWorkspace.shared.open(url)
                             }
                         }
                     }
+                }
+            } header: {
+                HStack {
+                    Text("Tickets")
+                    Spacer()
+                    Button {
+                        showQuickOpen = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open ticket (⌘T)")
                 }
             }
         }

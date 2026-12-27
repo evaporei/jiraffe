@@ -440,6 +440,42 @@ public final class BacklogViewModel {
         return try await client.searchLabels(query: query)
     }
 
+    public func searchRemoteIssues(query: String, maxResults: Int = 10) async throws -> [Ticket] {
+        let client = try resolvedClient()
+        return try await client.searchIssues(
+            query: query,
+            maxResults: maxResults,
+            estimationFieldId: snapshot?.estimationFieldId
+        )
+    }
+
+    public func localBoardTicketMatches(query: String, limit: Int = 8) -> [Ticket] {
+        guard let snapshot else { return [] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let extractedKey = TicketKeyParser.extractKey(from: trimmed)
+        var seen = Set<String>()
+        var matches: [Ticket] = []
+
+        for section in snapshot.sections {
+            for ticket in section.tickets {
+                guard seen.insert(ticket.key).inserted else { continue }
+                if let extractedKey, ticket.key.caseInsensitiveCompare(extractedKey) == .orderedSame {
+                    matches.insert(ticket, at: 0)
+                } else if ticket.key.localizedCaseInsensitiveContains(trimmed)
+                    || ticket.summary.localizedCaseInsensitiveContains(trimmed)
+                {
+                    matches.append(ticket)
+                }
+                if matches.count >= limit {
+                    return matches
+                }
+            }
+        }
+        return matches
+    }
+
     @discardableResult
     public func updateSummary(
         ticketKey: String,

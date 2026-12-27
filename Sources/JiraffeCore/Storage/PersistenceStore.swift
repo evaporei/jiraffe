@@ -129,6 +129,16 @@ public struct PersistenceStore: Sendable {
         try? FileManager.default.removeItem(at: fileURL)
     }
 
+    // MARK: - Recent Tickets
+
+    public func loadRecentTickets() -> [RecentTicket] {
+        load([RecentTicket].self, filename: "recent-tickets.json") ?? []
+    }
+
+    public func saveRecentTickets(_ recents: [RecentTicket]) {
+        save(recents, filename: "recent-tickets.json")
+    }
+
     // MARK: - File I/O
 
     private func load<T: Decodable>(_ type: T.Type, filename: String) -> T? {

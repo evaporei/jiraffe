@@ -119,6 +119,7 @@ struct JiraffeApp: App {
     @State private var inspectorLayoutStore = InspectorLayoutStore()
     @State private var zoomController = ZoomController()
     @State private var showSettingsSheet = false
+    @State private var showQuickOpen = false
 
     var body: some Scene {
         WindowGroup {
@@ -126,7 +127,8 @@ struct JiraffeApp: App {
                 tabStore: tabStore,
                 viewModel: viewModel,
                 ticketDetailStore: ticketDetailStore,
-                showSettingsSheet: $showSettingsSheet
+                showSettingsSheet: $showSettingsSheet,
+                showQuickOpen: $showQuickOpen
             )
             .environment(zoomController)
             .environment(inspectorLayoutStore)
@@ -140,7 +142,12 @@ struct JiraffeApp: App {
         .defaultSize(width: 1260, height: 780)
         .commands {
             SidebarCommands()
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("Open Ticket…") {
+                    showQuickOpen = true
+                }
+                .keyboardShortcut("t", modifiers: .command)
+            }
             CommandGroup(after: .appSettings) {
                 Button("Settings…") {
                     showSettingsSheet = true
