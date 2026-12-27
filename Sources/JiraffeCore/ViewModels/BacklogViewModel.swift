@@ -1,9 +1,23 @@
 import Foundation
 import Observation
 
+public struct AssigneeFilterOption: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let assignee: Assignee
+    public let issueCount: Int
+
+    public init(id: String, assignee: Assignee, issueCount: Int) {
+        self.id = id
+        self.assignee = assignee
+        self.issueCount = issueCount
+    }
+}
+
 @MainActor
 @Observable
 public final class BacklogViewModel {
+    public static let unassignedFilterID = "__unassigned__"
+
     public private(set) var snapshot: BoardSnapshot?
     public private(set) var activeConfig: JiraConfig?
     public private(set) var isLoading = false
@@ -11,6 +25,7 @@ public final class BacklogViewModel {
 
     public var searchText: String = ""
     public var selectedTicketID: String?
+    public var selectedAssigneeIDs: Set<String> = []
     public var hideEmptySprints: Bool = false {
         didSet {
             guard !isHydrating, hideEmptySprints != oldValue else { return }
@@ -40,6 +55,9 @@ public final class BacklogViewModel {
         }
         if let savedUI = persistenceStore.loadBacklogState() {
             self.hideEmptySprints = savedUI.hideEmptySprints
+            if let savedAssignees = savedUI.selectedAssigneeIDs {
+                self.selectedAssigneeIDs = Set(savedAssignees)
+            }
             if let savedExpanded = savedUI.expandedSectionIDs {
                 self.expandedSectionIDs = Set(savedExpanded)
                 self.hasInitializedExpansion = true
@@ -71,12 +89,52 @@ public final class BacklogViewModel {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public var isFilteringByAssignee: Bool {
+        !selectedAssigneeIDs.isEmpty
+    }
+
+    public var isFiltering: Bool {
+        isSearching || isFilteringByAssignee
+    }
+
+    public var availableAssignees: [AssigneeFilterOption] {
+        guard let snapshot else { return [] }
+        var counts: [String: Int] = [:]
+        var byID: [String: Assignee] = [:]
+
+        for section in snapshot.sections {
+            for ticket in section.tickets {
+                guard let assignee = ticket.assignee else { continue }
+                let id = assignee.filterID
+                counts[id, default: 0] += 1
+                if byID[id] == nil || (byID[id]?.avatarURL == nil && assignee.avatarURL != nil) {
+                    byID[id] = assignee
+                }
+            }
+        }
+
+        return byID.compactMap { id, assignee in
+            AssigneeFilterOption(id: id, assignee: assignee, issueCount: counts[id] ?? 0)
+        }
+        .sorted {
+            $0.assignee.displayName.localizedCaseInsensitiveCompare($1.assignee.displayName) == .orderedAscending
+        }
+    }
+
+    public var unassignedTicketCount: Int {
+        guard let snapshot else { return 0 }
+        return snapshot.sections.reduce(0) { sum, section in
+            sum + section.tickets.filter { $0.assignee == nil }.count
+        }
+    }
+
     public var filteredSections: [BacklogSection] {
         guard let snapshot else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeAssignees = selectedAssigneeIDs
 
         return snapshot.sections.compactMap { section in
-            if query.isEmpty {
+            if query.isEmpty && activeAssignees.isEmpty {
                 if hideEmptySprints && !section.isBacklog && section.tickets.isEmpty {
                     return nil
                 }
@@ -84,8 +142,18 @@ public final class BacklogViewModel {
             }
 
             let matchingTickets = section.tickets.filter { ticket in
-                Self.ticketMatches(ticket, query: query)
+                if !activeAssignees.isEmpty {
+                    let ticketAssigneeID = ticket.assignee?.filterID ?? Self.unassignedFilterID
+                    if !activeAssignees.contains(ticketAssigneeID) {
+                        return false
+                    }
+                }
+                if !query.isEmpty && !Self.ticketMatches(ticket, query: query) {
+                    return false
+                }
+                return true
             }
+
             if matchingTickets.isEmpty {
                 return nil
             }
@@ -102,10 +170,29 @@ public final class BacklogViewModel {
     }
 
     public func isSectionExpanded(_ section: BacklogSection) -> Bool {
-        if isSearching {
+        if isFiltering {
             return true
         }
         return expandedSectionIDs.contains(section.id)
+    }
+
+    public func toggleAssigneeFilter(_ assigneeID: String) {
+        if selectedAssigneeIDs.contains(assigneeID) {
+            selectedAssigneeIDs.remove(assigneeID)
+        } else {
+            selectedAssigneeIDs.insert(assigneeID)
+        }
+        persistUIState()
+    }
+
+    public func clearAssigneeFilter() {
+        guard !selectedAssigneeIDs.isEmpty else { return }
+        selectedAssigneeIDs.removeAll()
+        persistUIState()
+    }
+
+    public func isAssigneeSelected(_ assigneeID: String) -> Bool {
+        selectedAssigneeIDs.contains(assigneeID)
     }
 
     public func selectTicket(_ ticketID: String) {
@@ -194,7 +281,8 @@ public final class BacklogViewModel {
         persistenceStore.saveBacklogState(
             PersistedBacklogState(
                 expandedSectionIDs: hasInitializedExpansion ? expandedSectionIDs.sorted() : nil,
-                hideEmptySprints: hideEmptySprints
+                hideEmptySprints: hideEmptySprints,
+                selectedAssigneeIDs: selectedAssigneeIDs.isEmpty ? nil : selectedAssigneeIDs.sorted()
             )
         )
     }

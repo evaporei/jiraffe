@@ -13,10 +13,16 @@ public struct PersistedTabsState: Sendable, Equatable, Codable {
 public struct PersistedBacklogState: Sendable, Equatable, Codable {
     public let expandedSectionIDs: [String]?
     public let hideEmptySprints: Bool
+    public let selectedAssigneeIDs: [String]?
 
-    public init(expandedSectionIDs: [String]?, hideEmptySprints: Bool) {
+    public init(
+        expandedSectionIDs: [String]?,
+        hideEmptySprints: Bool,
+        selectedAssigneeIDs: [String]? = nil
+    ) {
         self.expandedSectionIDs = expandedSectionIDs
         self.hideEmptySprints = hideEmptySprints
+        self.selectedAssigneeIDs = selectedAssigneeIDs
     }
 }
 

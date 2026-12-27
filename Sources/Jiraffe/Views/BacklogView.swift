@@ -146,10 +146,25 @@ struct BacklogView: View {
                     errorBanner(error)
                 }
 
+                AssigneeFilterBar(viewModel: viewModel)
+
                 if viewModel.filteredSections.isEmpty {
                     if viewModel.isSearching {
                         ContentUnavailableView.search(text: viewModel.searchText)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if viewModel.isFilteringByAssignee {
+                        VStack(spacing: 12) {
+                            ContentUnavailableView(
+                                "No Matching Issues",
+                                systemImage: "person.crop.circle.badge.xmark",
+                                description: Text("None of the selected assignees have tickets on this board.")
+                            )
+                            Button("Clear Assignee Filter") {
+                                viewModel.clearAssigneeFilter()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView(
                             "No Sprints or Backlog Items",

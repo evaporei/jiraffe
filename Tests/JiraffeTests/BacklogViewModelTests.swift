@@ -152,4 +152,81 @@ struct BacklogViewModelTests {
         vm.selectTicket("202")
         #expect(vm.handleTicketTextClick("202") == true)
     }
+
+    @Test("Filters across all sections by one or multiple selected assignees and unassigned")
+    @MainActor
+    func assigneeMultiSelectFiltering() {
+        let alice = Assignee(accountId: "u-alice", displayName: "Alice Rivera")
+        let bob = Assignee(accountId: "u-bob", displayName: "Bob Chen")
+
+        let sprint1 = Sprint(id: 1, name: "Sprint 1", state: .active, originBoardId: 42)
+        let sprint2 = Sprint(id: 2, name: "Sprint 2", state: .future, originBoardId: 42)
+        let snapshot = BoardSnapshot(
+            board: BoardSummary(id: 42, name: "Scrum Board", projectKey: "DEMO"),
+            estimationFieldId: "customfield_10033",
+            sections: [
+                BacklogSection(
+                    kind: .sprint(sprint1),
+                    tickets: [
+                        Ticket(id: "1", key: "DEMO-1", summary: "Alice task", issueTypeName: "Story", status: TicketStatus(name: "In Progress", category: .inProgress), assignee: alice),
+                        Ticket(id: "2", key: "DEMO-2", summary: "Bob task", issueTypeName: "Story", status: TicketStatus(name: "Done", category: .done), assignee: bob)
+                    ],
+                    boardId: 42
+                ),
+                BacklogSection(
+                    kind: .sprint(sprint2),
+                    tickets: [
+                        Ticket(id: "3", key: "DEMO-3", summary: "Second Bob task", issueTypeName: "Bug", status: TicketStatus(name: "To Do", category: .todo), assignee: bob)
+                    ],
+                    boardId: 42
+                ),
+                BacklogSection(
+                    kind: .backlog,
+                    tickets: [
+                        Ticket(id: "4", key: "DEMO-4", summary: "Unassigned idea", issueTypeName: "Story", status: TicketStatus(name: "Backlog", category: .todo), assignee: nil)
+                    ],
+                    boardId: 42
+                )
+            ]
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+        persistence.saveBoardSnapshot(snapshot)
+
+        let vm = BacklogViewModel(persistenceStore: persistence)
+
+        // Unique sorted assignees + unassigned count
+        #expect(vm.availableAssignees.map(\.assignee.displayName) == ["Alice Rivera", "Bob Chen"])
+        #expect(vm.availableAssignees.map(\.issueCount) == [1, 2])
+        #expect(vm.unassignedTicketCount == 1)
+
+        // Single assignee filter
+        vm.toggleAssigneeFilter("u-bob")
+        #expect(vm.isFilteringByAssignee)
+        #expect(vm.filteredSections.count == 2) // Sprint 1 and Sprint 2; Backlog hidden
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-2", "DEMO-3"])
+
+        // Multi-select: add Eva -> union of Bob + Eva
+        vm.toggleAssigneeFilter("u-alice")
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-1", "DEMO-2", "DEMO-3"])
+
+        // Combine with search query
+        vm.searchText = "Second"
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-3"])
+        vm.searchText = ""
+
+        // Filter unassigned only
+        vm.clearAssigneeFilter()
+        vm.toggleAssigneeFilter(BacklogViewModel.unassignedFilterID)
+        #expect(vm.filteredSections.count == 1)
+        #expect(vm.filteredSections[0].isBacklog)
+        #expect(vm.filteredSections[0].tickets.map(\.key) == ["DEMO-4"])
+
+        // Clear restores all sections
+        vm.clearAssigneeFilter()
+        #expect(!vm.isFilteringByAssignee)
+        #expect(vm.filteredSections.count == 3)
+    }
 }

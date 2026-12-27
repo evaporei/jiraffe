@@ -95,6 +95,13 @@ public struct Assignee: Sendable, Equatable, Codable {
         self.avatarURL = avatarURL
     }
 
+    public var filterID: String {
+        if let accountId, !accountId.isEmpty {
+            return accountId
+        }
+        return displayName
+    }
+
     public var initials: String {
         let parts = displayName
             .split(whereSeparator: { $0.isWhitespace })
