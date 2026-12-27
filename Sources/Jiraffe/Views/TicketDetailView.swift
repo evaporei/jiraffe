@@ -695,6 +695,9 @@ struct TicketDetailView: View {
         case InspectorBuiltinFieldID.labels:
             LabelsEditorPopover(
                 currentLabels: labels,
+                searchLabels: { query in
+                    try await boardViewModel.searchLabels(query: query)
+                },
                 onSave: { newLabels in
                     Task {
                         await detailStore.updateLabels(key: ticketKey, labels: newLabels)

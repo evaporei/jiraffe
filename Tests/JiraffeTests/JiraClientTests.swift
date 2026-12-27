@@ -250,4 +250,28 @@ struct JiraClientTests {
 
         #expect(recorded.items[6].body["accountId"] is NSNull)
     }
+
+    @Test("Queries Jira v3 label autocomplete and cleans JQL-quoted results")
+    func searchesLabelSuggestions() async throws {
+        let transport = MockHTTPTransport { request in
+            #expect(request.url?.path == "/rest/api/3/jql/autocompletedata/suggestions")
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(items.first(where: { $0.name == "fieldName" })?.value == "labels")
+            #expect(items.first(where: { $0.name == "fieldValue" })?.value == "qa-not")
+            let body = """
+            {
+              "results": [
+                { "value": "qa-not-sprint-work" },
+                { "value": "\\"qa-not-testable\\"" },
+                { "value": "qa-not-testable" }
+              ]
+            }
+            """
+            return (Data(body.utf8), 200)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let labels = try await client.searchLabels(query: "qa-not")
+        #expect(labels == ["qa-not-sprint-work", "qa-not-testable"])
+    }
 }

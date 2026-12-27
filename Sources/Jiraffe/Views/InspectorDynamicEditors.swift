@@ -3,12 +3,34 @@ import SwiftUI
 
 struct LabelsEditorPopover: View {
     let currentLabels: [String]
+    let searchLabels: (String) async throws -> [String]
     let onSave: ([String]) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isFieldFocused: Bool
     @State private var labels: [String] = []
-    @State private var newLabelText: String = ""
+    @State private var queryText: String = ""
+    @State private var suggestions: [String] = []
+    @State private var isSearching = false
+    @State private var searchError: String?
+
+    private var normalizedQuery: String {
+        queryText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "-")
+    }
+
+    private var availableSuggestions: [String] {
+        let existingLower = Set(labels.map { $0.lowercased() })
+        return suggestions.filter { !existingLower.contains($0.lowercased()) }
+    }
+
+    private var canCreateTypedLabel: Bool {
+        guard !normalizedQuery.isEmpty else { return false }
+        let alreadyAdded = labels.contains { $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame }
+        let inSuggestions = suggestions.contains { $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame }
+        return !alreadyAdded && !inSuggestions
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -16,54 +38,131 @@ struct LabelsEditorPopover: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: 6) {
-                TextField("Add label…", text: $newLabelText)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isFieldFocused)
-                    .onSubmit {
-                        addPendingLabel()
+            TextField("Search or create label…", text: $queryText)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit {
+                    if let exact = availableSuggestions.first(where: {
+                        $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame
+                    }) {
+                        addLabel(exact)
+                    } else if availableSuggestions.count == 1 && !canCreateTypedLabel {
+                        addLabel(availableSuggestions[0])
+                    } else {
+                        addLabel(normalizedQuery)
                     }
-
-                Button("Add") {
-                    addPendingLabel()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(newLabelText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
 
-            if labels.isEmpty {
-                Text("No labels")
-                    .font(.callout)
-                    .foregroundStyle(.tertiary)
-                    .padding(.vertical, 2)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(labels, id: \.self) { label in
-                            HStack(spacing: 6) {
-                                Text(label)
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                Spacer()
-                                Button {
-                                    labels.removeAll { $0 == label }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.secondary)
+            // Live Jira label autocomplete results
+            if !normalizedQuery.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    if isSearching && availableSuggestions.isEmpty {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Searching labels…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                    } else if let searchError {
+                        Text(searchError)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 6)
+                    } else {
+                        if !availableSuggestions.isEmpty {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(availableSuggestions, id: \.self) { match in
+                                        PopoverOptionRow(isSelected: false) {
+                                            Text(match)
+                                                .font(.callout)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        } action: {
+                                            addLabel(match)
+                                        }
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .help("Remove \(label)")
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color(nsColor: .quaternaryLabelColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                            .frame(height: min(160, max(32, CGFloat(availableSuggestions.count) * 28)))
+                        }
+
+                        if canCreateTypedLabel {
+                            PopoverOptionRow(isSelected: false) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "plus.circle")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text("Create \"\(normalizedQuery)\"")
+                                        .font(.callout)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                            } action: {
+                                addLabel(normalizedQuery)
+                            }
                         }
                     }
                 }
-                .frame(height: min(170, max(36, CGFloat(labels.count) * 30)))
+                .padding(4)
+                .background(
+                    Color(nsColor: .textBackgroundColor).opacity(0.6),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+                )
             }
+
+            // Currently selected labels
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Selected (\(labels.count))")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if labels.isEmpty {
+                    Text("No labels")
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .padding(.vertical, 2)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(labels, id: \.self) { label in
+                                HStack(spacing: 6) {
+                                    Text(label)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button {
+                                        labels.removeAll { $0 == label }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Remove \(label)")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Color(nsColor: .quaternaryLabelColor).opacity(0.35),
+                                    in: RoundedRectangle(cornerRadius: 6)
+                                )
+                            }
+                        }
+                    }
+                    .frame(height: min(140, max(32, CGFloat(labels.count) * 28)))
+                }
+            }
+
+            Divider()
 
             HStack {
                 if !labels.isEmpty {
@@ -76,7 +175,12 @@ struct LabelsEditorPopover: View {
                 }
                 Spacer()
                 Button("Save") {
-                    addPendingLabel()
+                    if !normalizedQuery.isEmpty,
+                       availableSuggestions.first(where: { $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame }) != nil
+                        || canCreateTypedLabel
+                    {
+                        addLabel(normalizedQuery)
+                    }
                     dismiss()
                     onSave(labels)
                 }
@@ -85,22 +189,44 @@ struct LabelsEditorPopover: View {
             }
         }
         .padding(12)
-        .frame(width: 255)
+        .frame(width: 285)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             labels = currentLabels
             isFieldFocused = true
         }
+        .task(id: normalizedQuery) {
+            guard !normalizedQuery.isEmpty else {
+                suggestions = []
+                searchError = nil
+                isSearching = false
+                return
+            }
+            isSearching = true
+            searchError = nil
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                suggestions = try await searchLabels(normalizedQuery)
+            } catch is CancellationError {
+                return
+            } catch {
+                searchError = error.localizedDescription
+            }
+            isSearching = false
+        }
     }
 
-    private func addPendingLabel() {
-        let trimmed = newLabelText
+    private func addLabel(_ raw: String) {
+        let trimmed = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: " ", with: "-")
         guard !trimmed.isEmpty else { return }
         if !labels.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             labels.append(trimmed)
         }
-        newLabelText = ""
+        queryText = ""
+        suggestions = []
     }
 }
 

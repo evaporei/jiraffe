@@ -435,6 +435,11 @@ public final class BacklogViewModel {
         return try await client.searchAssignableUsers(projectKey: projectKey, query: query, maxResults: 25)
     }
 
+    public func searchLabels(query: String) async throws -> [String] {
+        let client = try resolvedClient()
+        return try await client.searchLabels(query: query)
+    }
+
     @discardableResult
     public func updateSummary(
         ticketKey: String,

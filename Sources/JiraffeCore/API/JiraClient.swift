@@ -355,6 +355,28 @@ public struct JiraClient: Sendable {
         }
     }
 
+    public func searchLabels(query: String) async throws -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let envelope: AutocompleteSuggestionsDTO = try await get(
+            path: "/rest/api/3/jql/autocompletedata/suggestions",
+            queryItems: [
+                URLQueryItem(name: "fieldName", value: "labels"),
+                URLQueryItem(name: "fieldValue", value: trimmed)
+            ]
+        )
+        var seen = Set<String>()
+        var results: [String] = []
+        for item in envelope.results {
+            var cleaned = item.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.hasPrefix("\""), cleaned.hasSuffix("\""), cleaned.count >= 2 {
+                cleaned = String(cleaned.dropFirst().dropLast())
+            }
+            guard !cleaned.isEmpty, seen.insert(cleaned).inserted else { continue }
+            results.append(cleaned)
+        }
+        return results
+    }
+
     static func deduplicateTransitions(_ transitions: [JiraTransition]) -> [JiraTransition] {
         var chosenByTarget: [String: JiraTransition] = [:]
         var targetOrder: [String] = []
@@ -1363,6 +1385,14 @@ private struct AssignableUserDTO: Decodable {
     let displayName: String
     let active: Bool?
     let avatarUrls: [String: String]?
+}
+
+private struct AutocompleteSuggestionsDTO: Decodable {
+    struct Item: Decodable {
+        let value: String
+    }
+
+    let results: [Item]
 }
 
 public enum JiraDateParser {
