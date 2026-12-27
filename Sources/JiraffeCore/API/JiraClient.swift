@@ -142,26 +142,87 @@ public struct JiraClient: Sendable {
         )
         let detail = try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
 
-        // Jira's `/rest/api/3/issue/{key}` `issuelinks` payload omits `assignee` on linked items.
-        // Enrich missing assignees with a single best-effort batch JQL query so the Linked work items
-        // table displays avatars and names just like Jira web.
+        // Run best-effort enrichment in parallel:
+        // 1. Linked issue assignees (omitted by Jira's `/rest/api/3/issue/{key}` `issuelinks` payload).
+        // 2. Development Pull Requests from Jira's `/rest/dev-status/latest` API.
         let keysNeedingAssignee = Array(
             Set(detail.linkedIssues.filter { $0.assignee == nil }.map(\.key))
         ).sorted()
-        if !keysNeedingAssignee.isEmpty,
-           let assigneesByKey = try? await fetchAssigneesByKey(keys: keysNeedingAssignee),
-           !assigneesByKey.isEmpty
-        {
-            let enriched = detail.linkedIssues.map { item -> LinkedIssue in
+
+        async let assigneesByKeyTask: [String: Assignee] = {
+            guard !keysNeedingAssignee.isEmpty else { return [:] }
+            return (try? await fetchAssigneesByKey(keys: keysNeedingAssignee)) ?? [:]
+        }()
+        async let pullRequestsTask: [DevelopmentPullRequest] = fetchPullRequests(issueId: detail.id)
+
+        let assigneesByKey = await assigneesByKeyTask
+        let pullRequests = await pullRequestsTask
+
+        let enrichedLinkedIssues: [LinkedIssue]? = assigneesByKey.isEmpty
+            ? nil
+            : detail.linkedIssues.map { item in
                 if item.assignee == nil, let found = assigneesByKey[item.key] {
                     return item.updating(assignee: found)
                 }
                 return item
             }
-            return detail.updating(linkedIssues: enriched)
+
+        if enrichedLinkedIssues != nil || !pullRequests.isEmpty {
+            return detail.updating(
+                linkedIssues: enrichedLinkedIssues,
+                pullRequests: pullRequests
+            )
         }
 
         return detail
+    }
+
+    private func fetchPullRequests(issueId: String) async -> [DevelopmentPullRequest] {
+        guard !issueId.isEmpty else { return [] }
+        guard let summaryData = try? await getRawData(
+            path: "/rest/dev-status/latest/issue/summary",
+            queryItems: [URLQueryItem(name: "issueId", value: issueId)]
+        ) else {
+            return []
+        }
+
+        let applicationTypes = Self.decodeDevStatusPRApplicationTypes(data: summaryData)
+        guard !applicationTypes.isEmpty else { return [] }
+
+        let allPRs: [DevelopmentPullRequest] = await withTaskGroup(of: [DevelopmentPullRequest].self) { group in
+            for appType in applicationTypes {
+                group.addTask {
+                    guard let detailData = try? await getRawData(
+                        path: "/rest/dev-status/latest/issue/detail",
+                        queryItems: [
+                            URLQueryItem(name: "issueId", value: issueId),
+                            URLQueryItem(name: "applicationType", value: appType),
+                            URLQueryItem(name: "dataType", value: "pullrequest")
+                        ]
+                    ) else {
+                        return []
+                    }
+                    return Self.decodeDevStatusPullRequests(data: detailData)
+                }
+            }
+
+            var collected: [DevelopmentPullRequest] = []
+            for await prs in group {
+                collected.append(contentsOf: prs)
+            }
+            return collected
+        }
+
+        var seenURLs = Set<String>()
+        let deduplicated = allPRs.filter { seenURLs.insert($0.url.absoluteString).inserted }
+        return deduplicated.sorted { lhs, rhs in
+            let lDate = lhs.lastUpdated ?? .distantPast
+            let rDate = rhs.lastUpdated ?? .distantPast
+            if lDate != rDate {
+                return lDate > rDate
+            }
+            return lhs.id < rhs.id
+        }
     }
 
     private func fetchAssigneesByKey(keys: [String]) async throws -> [String: Assignee] {
@@ -764,6 +825,50 @@ public struct JiraClient: Sendable {
         }
     }
 
+    static func decodeDevStatusPRApplicationTypes(data: Data) -> [String] {
+        guard let dto = try? JSONDecoder().decode(DevStatusSummaryDTO.self, from: data),
+              let byInstance = dto.summary?.pullrequest?.byInstanceType
+        else {
+            return []
+        }
+        return byInstance
+            .filter { ($0.value.count ?? 0) > 0 }
+            .map(\.key)
+            .sorted()
+    }
+
+    static func decodeDevStatusPullRequests(data: Data) -> [DevelopmentPullRequest] {
+        guard let dto = try? JSONDecoder().decode(DevStatusDetailDTO.self, from: data) else {
+            return []
+        }
+        var results: [DevelopmentPullRequest] = []
+        for entry in dto.detail ?? [] {
+            for pr in entry.pullRequests ?? [] {
+                guard let urlString = pr.url, let url = URL(string: urlString) else { continue }
+                let reviewers = pr.reviewers ?? []
+                let approvedCount = reviewers.filter { $0.approved == true }.count
+                let authorAvatar = pr.author?.avatar.flatMap(URL.init(string:))
+                results.append(
+                    DevelopmentPullRequest(
+                        id: pr.id ?? url.lastPathComponent,
+                        title: pr.name ?? pr.id ?? "Pull Request",
+                        status: PullRequestStatus(jiraStatus: pr.status),
+                        url: url,
+                        authorName: pr.author?.name,
+                        authorAvatarURL: authorAvatar,
+                        repositoryName: pr.repositoryName,
+                        sourceBranch: pr.source?.branch,
+                        destinationBranch: pr.destination?.branch,
+                        lastUpdated: pr.lastUpdate.flatMap(JiraDateParser.parse),
+                        approvedReviewerCount: approvedCount,
+                        totalReviewerCount: reviewers.count
+                    )
+                )
+            }
+        }
+        return results
+    }
+
     static func decodeComment(data: Data) throws -> TicketComment {
         do {
             let dto = try JSONDecoder().decode(IssueDetailFieldsDTO.CommentDTO.self, from: data)
@@ -835,8 +940,11 @@ public struct JiraClient: Sendable {
             let schemaItems = schema?["items"] as? String ?? ""
             let schemaCustom = schema?["custom"] as? String ?? ""
 
-            // Avoid duplicating Epic Link when Parent is already rendered in the header.
-            if hasParent && schemaCustom.hasSuffix("gh-epic-link") {
+            // Avoid duplicating Epic Link when Parent is already rendered in the header,
+            // or showing raw devsummarycf JSON when Development has its own card.
+            if (hasParent && schemaCustom.hasSuffix("gh-epic-link"))
+                || schemaCustom.hasSuffix("devsummarycf")
+            {
                 continue
             }
 
@@ -1621,6 +1729,59 @@ private struct AutocompleteSuggestionsDTO: Decodable {
     }
 
     let results: [Item]
+}
+
+private struct DevStatusSummaryDTO: Decodable {
+    struct SummaryDTO: Decodable {
+        struct PullRequestSummaryDTO: Decodable {
+            struct InstanceCountDTO: Decodable {
+                let count: Int?
+                let name: String?
+            }
+
+            let byInstanceType: [String: InstanceCountDTO]?
+        }
+
+        let pullrequest: PullRequestSummaryDTO?
+    }
+
+    let summary: SummaryDTO?
+}
+
+private struct DevStatusDetailDTO: Decodable {
+    struct DetailEntryDTO: Decodable {
+        struct PullRequestDTO: Decodable {
+            struct AuthorDTO: Decodable {
+                let name: String?
+                let avatar: String?
+            }
+
+            struct BranchRefDTO: Decodable {
+                let branch: String?
+                let url: String?
+            }
+
+            struct ReviewerDTO: Decodable {
+                let name: String?
+                let approved: Bool?
+            }
+
+            let id: String?
+            let name: String?
+            let status: String?
+            let url: String?
+            let author: AuthorDTO?
+            let source: BranchRefDTO?
+            let destination: BranchRefDTO?
+            let reviewers: [ReviewerDTO]?
+            let repositoryName: String?
+            let lastUpdate: String?
+        }
+
+        let pullRequests: [PullRequestDTO]?
+    }
+
+    let detail: [DetailEntryDTO]?
 }
 
 public enum JiraDateParser {

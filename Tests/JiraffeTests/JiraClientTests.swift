@@ -438,6 +438,9 @@ struct JiraClientTests {
                 """
                 return (Data(body.utf8), 200)
 
+            case "/rest/dev-status/latest/issue/summary":
+                return (Data(#"{"summary":{}}"#.utf8), 200)
+
             default:
                 Issue.record("Unexpected path: \(url.path)")
                 return (Data(), 404)
@@ -453,5 +456,100 @@ struct JiraClientTests {
         #expect(detail.linkedIssues.count == 1)
         #expect(detail.linkedIssues[0].key == "DEMO-10274")
         #expect(detail.linkedIssues[0].assignee?.displayName == "Alice Rivera")
+    }
+
+    @Test("Discovers dev-status provider dynamically and decodes linked Pull Requests")
+    func fetchesDevelopmentPullRequests() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = request.url!
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+
+            switch url.path {
+            case "/rest/api/3/issue/DEMO-10207":
+                let body = """
+                {
+                  "id": "359678",
+                  "key": "DEMO-10207",
+                  "fields": {
+                    "summary": "Add en-GB to Cafe Rapid",
+                    "issuetype": { "name": "Story", "subtask": false },
+                    "status": { "name": "Done", "statusCategory": { "key": "done" } }
+                  }
+                }
+                """
+                return (Data(body.utf8), 200)
+
+            case "/rest/dev-status/latest/issue/summary":
+                #expect(query.first(where: { $0.name == "issueId" })?.value == "359678")
+                let body = """
+                {
+                  "summary": {
+                    "pullrequest": {
+                      "byInstanceType": {
+                        "oAuth-com.github.integration.production": { "count": 1, "name": "GitHub" }
+                      }
+                    }
+                  }
+                }
+                """
+                return (Data(body.utf8), 200)
+
+            case "/rest/dev-status/latest/issue/detail":
+                #expect(query.first(where: { $0.name == "issueId" })?.value == "359678")
+                #expect(query.first(where: { $0.name == "applicationType" })?.value == "oAuth-com.github.integration.production")
+                #expect(query.first(where: { $0.name == "dataType" })?.value == "pullrequest")
+                let body = """
+                {
+                  "detail": [
+                    {
+                      "pullRequests": [
+                        {
+                          "id": "#2425",
+                          "name": "[DEMO-10207] Add `en-GB` to Cafe Rapid",
+                          "status": "MERGED",
+                          "url": "https://github.com/acme/demo-service/pull/2425",
+                          "author": { "name": "Taylor Brooks", "avatar": "https://example.com/avatar.png" },
+                          "source": { "branch": "feat-add-en-gb-to-cafe-rapid" },
+                          "destination": { "branch": "main" },
+                          "repositoryName": "acme/demo-service",
+                          "lastUpdate": "2026-12-22T20:44:59.000+0000",
+                          "reviewers": [
+                            { "name": "User", "approved": false },
+                            { "name": "Morgan Lee", "approved": true },
+                            { "name": "Taylor Brooks", "approved": false }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """
+                return (Data(body.utf8), 200)
+
+            default:
+                Issue.record("Unexpected path: \(url.path)")
+                return (Data(), 404)
+            }
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let detail = try await client.fetchTicketDetail(
+            key: "DEMO-10207",
+            estimationFieldId: "customfield_10033"
+        )
+
+        #expect(detail.pullRequests.count == 1)
+        let pr = try #require(detail.pullRequests.first)
+        #expect(pr.id == "#2425")
+        #expect(pr.title == "[DEMO-10207] Add `en-GB` to Cafe Rapid")
+        #expect(pr.status == .merged)
+        #expect(pr.url.absoluteString == "https://github.com/acme/demo-service/pull/2425")
+        #expect(pr.repositoryName == "acme/demo-service")
+        #expect(pr.sourceBranch == "feat-add-en-gb-to-cafe-rapid")
+        #expect(pr.destinationBranch == "main")
+        #expect(pr.authorName == "Taylor Brooks")
+        #expect(pr.approvedReviewerCount == 1)
+        #expect(pr.totalReviewerCount == 3)
+        #expect(pr.lastUpdated != nil)
     }
 }

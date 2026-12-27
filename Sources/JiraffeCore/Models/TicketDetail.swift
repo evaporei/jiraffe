@@ -78,6 +78,78 @@ public struct LinkedIssue: Sendable, Equatable, Identifiable, Codable {
     }
 }
 
+public enum PullRequestStatus: String, Sendable, Equatable, Codable {
+    case open
+    case merged
+    case declined
+    case unknown
+
+    public init(jiraStatus: String?) {
+        switch jiraStatus?.uppercased() {
+        case "OPEN":
+            self = .open
+        case "MERGED":
+            self = .merged
+        case "DECLINED", "SUPERSEDED", "CLOSED":
+            self = .declined
+        default:
+            self = .unknown
+        }
+    }
+
+    public var displayLabel: String {
+        switch self {
+        case .open: return "Open"
+        case .merged: return "Merged"
+        case .declined: return "Declined"
+        case .unknown: return "PR"
+        }
+    }
+}
+
+public struct DevelopmentPullRequest: Sendable, Equatable, Identifiable, Codable {
+    public let id: String
+    public let title: String
+    public let status: PullRequestStatus
+    public let url: URL
+    public let authorName: String?
+    public let authorAvatarURL: URL?
+    public let repositoryName: String?
+    public let sourceBranch: String?
+    public let destinationBranch: String?
+    public let lastUpdated: Date?
+    public let approvedReviewerCount: Int
+    public let totalReviewerCount: Int
+
+    public init(
+        id: String,
+        title: String,
+        status: PullRequestStatus,
+        url: URL,
+        authorName: String? = nil,
+        authorAvatarURL: URL? = nil,
+        repositoryName: String? = nil,
+        sourceBranch: String? = nil,
+        destinationBranch: String? = nil,
+        lastUpdated: Date? = nil,
+        approvedReviewerCount: Int = 0,
+        totalReviewerCount: Int = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.url = url
+        self.authorName = authorName
+        self.authorAvatarURL = authorAvatarURL
+        self.repositoryName = repositoryName
+        self.sourceBranch = sourceBranch
+        self.destinationBranch = destinationBranch
+        self.lastUpdated = lastUpdated
+        self.approvedReviewerCount = approvedReviewerCount
+        self.totalReviewerCount = totalReviewerCount
+    }
+}
+
 public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let author: Assignee?
@@ -289,6 +361,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let parent: ParentReference?
     public let subtasks: [LinkedSubtask]
     public let linkedIssues: [LinkedIssue]
+    public let pullRequests: [DevelopmentPullRequest]
     public let descriptionBlocks: [RichBlock]
     public let comments: [TicketComment]
     public let dynamicFields: [DynamicIssueField]
@@ -309,6 +382,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         parent: ParentReference? = nil,
         subtasks: [LinkedSubtask] = [],
         linkedIssues: [LinkedIssue] = [],
+        pullRequests: [DevelopmentPullRequest] = [],
         descriptionBlocks: [RichBlock] = [],
         comments: [TicketComment] = [],
         dynamicFields: [DynamicIssueField] = []
@@ -328,6 +402,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.parent = parent
         self.subtasks = subtasks
         self.linkedIssues = linkedIssues
+        self.pullRequests = pullRequests
         self.descriptionBlocks = descriptionBlocks
         self.comments = comments
         self.dynamicFields = dynamicFields
@@ -335,7 +410,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, key, summary, issueTypeName, status, priorityName, storyPoints
-        case assignee, reporter, labels, created, updated, parent, subtasks, linkedIssues
+        case assignee, reporter, labels, created, updated, parent, subtasks, linkedIssues, pullRequests
         case descriptionBlocks, comments, dynamicFields
     }
 
@@ -356,6 +431,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.parent = try c.decodeIfPresent(ParentReference.self, forKey: .parent)
         self.subtasks = try c.decodeIfPresent([LinkedSubtask].self, forKey: .subtasks) ?? []
         self.linkedIssues = try c.decodeIfPresent([LinkedIssue].self, forKey: .linkedIssues) ?? []
+        self.pullRequests = try c.decodeIfPresent([DevelopmentPullRequest].self, forKey: .pullRequests) ?? []
         self.descriptionBlocks = try c.decodeIfPresent([RichBlock].self, forKey: .descriptionBlocks) ?? []
         self.comments = try c.decodeIfPresent([TicketComment].self, forKey: .comments) ?? []
         self.dynamicFields = try c.decodeIfPresent([DynamicIssueField].self, forKey: .dynamicFields) ?? []
@@ -395,6 +471,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         reporter: Assignee?? = nil,
         labels: [String]? = nil,
         linkedIssues: [LinkedIssue]? = nil,
+        pullRequests: [DevelopmentPullRequest]? = nil,
         descriptionBlocks: [RichBlock]? = nil,
         comments: [TicketComment]? = nil,
         dynamicFields: [DynamicIssueField]? = nil,
@@ -416,6 +493,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
             parent: parent,
             subtasks: subtasks,
             linkedIssues: linkedIssues ?? self.linkedIssues,
+            pullRequests: pullRequests ?? self.pullRequests,
             descriptionBlocks: descriptionBlocks ?? self.descriptionBlocks,
             comments: comments ?? self.comments,
             dynamicFields: dynamicFields ?? self.dynamicFields

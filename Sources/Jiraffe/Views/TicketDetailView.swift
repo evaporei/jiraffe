@@ -1184,7 +1184,62 @@ struct TicketDetailView: View {
                 RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
             )
+
+            // Development section (Pull Requests) below Details
+            if entry.detail != nil {
+                developmentCard
+            }
         }
+    }
+
+    private var developmentCard: some View {
+        let pullRequests = entry.detail?.pullRequests ?? []
+
+        return VStack(alignment: .leading, spacing: metrics.pt(10)) {
+            HStack(spacing: metrics.pt(6)) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(metrics.font(11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("Development")
+                    .font(metrics.font(12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if !pullRequests.isEmpty {
+                    Text("\(pullRequests.count)")
+                        .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, metrics.pt(6))
+                        .padding(.vertical, metrics.pt(1))
+                        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.35), in: Capsule())
+                }
+                Spacer()
+            }
+
+            if pullRequests.isEmpty {
+                Text("No pull requests linked.")
+                    .font(metrics.callout)
+                    .foregroundStyle(.tertiary)
+            } else {
+                VStack(alignment: .leading, spacing: metrics.pt(8)) {
+                    ForEach(pullRequests) { pr in
+                        PullRequestRowView(
+                            pr: pr,
+                            onCopyLink: { copyToPasteboard(pr.url.absoluteString) },
+                            onCopyBranch: pr.sourceBranch.map { branch in
+                                { copyToPasteboard(branch) }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        .padding(metrics.pt(14))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.pt(10), style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+        )
     }
 
     private func isFieldEditable(_ field: InspectorFieldDescriptor) -> Bool {
@@ -1816,6 +1871,158 @@ struct TicketDetailView: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+}
+
+private struct PullRequestRowView: View {
+    let pr: DevelopmentPullRequest
+    let onCopyLink: () -> Void
+    let onCopyBranch: (() -> Void)?
+
+    @Environment(ZoomController.self) private var zoomController
+    @State private var isHovered = false
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
+    private var statusColor: Color {
+        switch pr.status {
+        case .merged: return .green
+        case .open: return .blue
+        case .declined: return .red
+        case .unknown: return .secondary
+        }
+    }
+
+    private var statusSymbol: String {
+        switch pr.status {
+        case .merged: return "arrow.triangle.merge"
+        case .open: return "arrow.triangle.branch"
+        case .declined: return "xmark.circle"
+        case .unknown: return "arrow.triangle.branch"
+        }
+    }
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.open(pr.url)
+        } label: {
+            VStack(alignment: .leading, spacing: metrics.pt(6)) {
+                HStack(alignment: .top, spacing: metrics.pt(6)) {
+                    Image(systemName: statusSymbol)
+                        .font(metrics.font(12, weight: .semibold))
+                        .foregroundStyle(statusColor)
+                        .padding(.top, metrics.pt(1))
+
+                    VStack(alignment: .leading, spacing: metrics.pt(3)) {
+                        HStack(alignment: .firstTextBaseline, spacing: metrics.pt(4)) {
+                            Text(pr.id)
+                                .font(metrics.mono(11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Text(pr.status.displayLabel)
+                                .font(metrics.font(10, weight: .semibold))
+                                .foregroundStyle(statusColor)
+                                .padding(.horizontal, metrics.pt(6))
+                                .padding(.vertical, metrics.pt(1.5))
+                                .background(statusColor.opacity(0.14), in: Capsule())
+                        }
+
+                        Text(pr.title)
+                            .font(metrics.font(12, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .underline(isHovered)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+
+                if let repo = pr.repositoryName, !repo.isEmpty {
+                    HStack(spacing: metrics.pt(5)) {
+                        Image(systemName: "shippingbox")
+                            .font(metrics.font(10))
+                            .foregroundStyle(.tertiary)
+                        Text(repo)
+                            .font(metrics.font(10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right.square")
+                            .font(metrics.font(10.5))
+                            .foregroundStyle(isHovered ? Color.accentColor : .secondary)
+                    }
+                }
+
+                if let source = pr.sourceBranch, !source.isEmpty {
+                    HStack(spacing: metrics.pt(4)) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(metrics.font(9.5))
+                            .foregroundStyle(.tertiary)
+                        Text(branchLabel(source: source, destination: pr.destinationBranch))
+                            .font(metrics.mono(10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                if pr.authorName != nil || pr.lastUpdated != nil || pr.totalReviewerCount > 0 {
+                    HStack(spacing: metrics.pt(5)) {
+                        if let author = pr.authorName {
+                            AvatarView(
+                                assignee: Assignee(displayName: author, avatarURL: pr.authorAvatarURL),
+                                size: metrics.pt(15)
+                            )
+                            Text(author)
+                                .font(metrics.font(10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if pr.totalReviewerCount > 0 {
+                            Text("· \(pr.approvedReviewerCount)/\(pr.totalReviewerCount) approved")
+                                .font(metrics.font(10))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .padding(metrics.pt(9))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isHovered ? Color.primary.opacity(0.07) : Color(nsColor: .textBackgroundColor).opacity(0.65),
+                in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
+                    .strokeBorder(
+                        isHovered ? Color.accentColor.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.55),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Open \(pr.id) in browser (\(pr.url.absoluteString))")
+        .contextMenu {
+            Button("Open Pull Request in Browser") {
+                NSWorkspace.shared.open(pr.url)
+            }
+            Button("Copy PR Link", action: onCopyLink)
+            if let onCopyBranch {
+                Button("Copy Source Branch", action: onCopyBranch)
+            }
+        }
+    }
+
+    private func branchLabel(source: String, destination: String?) -> String {
+        if let destination, !destination.isEmpty {
+            return "\(source) → \(destination)"
+        }
+        return source
     }
 }
 
