@@ -69,6 +69,7 @@ struct PersistenceTests {
         vm1.collapseAll()
         vm1.toggleSection("backlog")
         vm1.toggleAssigneeFilter("u-alice")
+        vm1.toggleStatusFilter("In Progress")
 
         // Relaunch
         let vm2 = BacklogViewModel(persistenceStore: persistence)
@@ -76,6 +77,7 @@ struct PersistenceTests {
         #expect(vm2.hideEmptySprints == true)
         #expect(vm2.expandedSectionIDs == ["backlog"])
         #expect(vm2.selectedAssigneeIDs == ["u-alice"])
+        #expect(vm2.selectedStatusNames == ["In Progress"])
     }
 
     @Test("Persists cached ticket details and removes them when evicted")

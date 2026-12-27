@@ -24,86 +24,31 @@ struct AssigneeFilterBar: View {
         viewModel.availableAssignees
     }
 
+    private var statuses: [StatusFilterOption] {
+        viewModel.availableStatuses
+    }
+
     private var unassignedCount: Int {
         viewModel.unassignedTicketCount
     }
 
+    private var hasAnyFilterRows: Bool {
+        !assignees.isEmpty || unassignedCount > 0 || !statuses.isEmpty
+    }
+
     var body: some View {
-        if !assignees.isEmpty || unassignedCount > 0 {
-            HStack(spacing: metrics.pt(12)) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: metrics.pt(6)) {
-                        ForEach(assignees) { option in
-                            AssigneeFaceFilterButton(
-                                id: option.id,
-                                assignee: option.assignee,
-                                isSelected: viewModel.isAssigneeSelected(option.id),
-                                isDimmed: viewModel.isFilteringByAssignee && !viewModel.isAssigneeSelected(option.id),
-                                onHoverChange: { hovering, frame in
-                                    updateHover(
-                                        hovering: hovering,
-                                        id: option.id,
-                                        name: option.assignee.displayName,
-                                        issueCount: option.issueCount,
-                                        frame: frame
-                                    )
-                                },
-                                action: {
-                                    viewModel.toggleAssigneeFilter(option.id)
-                                }
-                            )
-                        }
-
-                        if unassignedCount > 0 {
-                            if !assignees.isEmpty {
-                                Divider()
-                                    .frame(height: metrics.pt(20))
-                                    .padding(.horizontal, metrics.pt(2))
-                            }
-
-                            AssigneeFaceFilterButton(
-                                id: BacklogViewModel.unassignedFilterID,
-                                assignee: nil,
-                                isSelected: viewModel.isAssigneeSelected(BacklogViewModel.unassignedFilterID),
-                                isDimmed: viewModel.isFilteringByAssignee && !viewModel.isAssigneeSelected(BacklogViewModel.unassignedFilterID),
-                                onHoverChange: { hovering, frame in
-                                    updateHover(
-                                        hovering: hovering,
-                                        id: BacklogViewModel.unassignedFilterID,
-                                        name: "Unassigned",
-                                        issueCount: unassignedCount,
-                                        frame: frame
-                                    )
-                                },
-                                action: {
-                                    viewModel.toggleAssigneeFilter(BacklogViewModel.unassignedFilterID)
-                                }
-                            )
-                        }
-                    }
-                    .padding(.vertical, metrics.pt(4))
-                    .padding(.horizontal, metrics.pt(2))
+        if hasAnyFilterRows {
+            VStack(alignment: .leading, spacing: metrics.pt(6)) {
+                if !assignees.isEmpty || unassignedCount > 0 {
+                    assigneeRow
                 }
 
-                if viewModel.isFilteringByAssignee {
-                    HStack(spacing: metrics.pt(8)) {
-                        Text("\(viewModel.totalVisibleTickets) \(viewModel.totalVisibleTickets == 1 ? "issue" : "issues")")
-                            .font(metrics.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .fixedSize()
-
-                        Button("Clear") {
-                            viewModel.clearAssigneeFilter()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("Clear assignee filter")
-                    }
+                if !statuses.isEmpty {
+                    statusRow
                 }
             }
             .padding(.horizontal, metrics.pt(16))
-            .padding(.vertical, metrics.pt(6))
+            .padding(.vertical, metrics.pt(7))
             .background(
                 GeometryReader { geo in
                     Color(nsColor: .controlBackgroundColor).opacity(0.65)
@@ -134,6 +79,112 @@ struct AssigneeFilterBar: View {
         }
     }
 
+    private var assigneeRow: some View {
+        HStack(spacing: metrics.pt(12)) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: metrics.pt(6)) {
+                    ForEach(assignees) { option in
+                        AssigneeFaceFilterButton(
+                            id: option.id,
+                            assignee: option.assignee,
+                            isSelected: viewModel.isAssigneeSelected(option.id),
+                            isDimmed: viewModel.isFilteringByAssignee && !viewModel.isAssigneeSelected(option.id),
+                            onHoverChange: { hovering, frame in
+                                updateHover(
+                                    hovering: hovering,
+                                    id: option.id,
+                                    name: option.assignee.displayName,
+                                    issueCount: option.issueCount,
+                                    frame: frame
+                                )
+                            },
+                            action: {
+                                viewModel.toggleAssigneeFilter(option.id)
+                            }
+                        )
+                    }
+
+                    if unassignedCount > 0 {
+                        if !assignees.isEmpty {
+                            Divider()
+                                .frame(height: metrics.pt(20))
+                                .padding(.horizontal, metrics.pt(2))
+                        }
+
+                        AssigneeFaceFilterButton(
+                            id: BacklogViewModel.unassignedFilterID,
+                            assignee: nil,
+                            isSelected: viewModel.isAssigneeSelected(BacklogViewModel.unassignedFilterID),
+                            isDimmed: viewModel.isFilteringByAssignee && !viewModel.isAssigneeSelected(BacklogViewModel.unassignedFilterID),
+                            onHoverChange: { hovering, frame in
+                                updateHover(
+                                    hovering: hovering,
+                                    id: BacklogViewModel.unassignedFilterID,
+                                    name: "Unassigned",
+                                    issueCount: unassignedCount,
+                                    frame: frame
+                                )
+                            },
+                            action: {
+                                viewModel.toggleAssigneeFilter(BacklogViewModel.unassignedFilterID)
+                            }
+                        )
+                    }
+                }
+                .padding(.vertical, metrics.pt(2))
+                .padding(.horizontal, metrics.pt(2))
+            }
+
+            if viewModel.isFilteringByAssignee || viewModel.isFilteringByStatus {
+                HStack(spacing: metrics.pt(8)) {
+                    Text("\(viewModel.totalVisibleTickets) \(viewModel.totalVisibleTickets == 1 ? "issue" : "issues")")
+                        .font(metrics.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+
+                    Button(viewModel.isFilteringByAssignee && viewModel.isFilteringByStatus ? "Clear All" : "Clear") {
+                        viewModel.clearAllFilters()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Clear active filters")
+                }
+            }
+        }
+    }
+
+    private var statusRow: some View {
+        HStack(spacing: metrics.pt(10)) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: metrics.pt(6)) {
+                    ForEach(statuses) { option in
+                        StatusFilterPillButton(
+                            option: option,
+                            isSelected: viewModel.isStatusSelected(option.id),
+                            isDimmed: viewModel.isFilteringByStatus && !viewModel.isStatusSelected(option.id),
+                            action: {
+                                viewModel.toggleStatusFilter(option.id)
+                            }
+                        )
+                    }
+                }
+                .padding(.vertical, metrics.pt(1))
+                .padding(.horizontal, metrics.pt(2))
+            }
+
+            if viewModel.isFilteringByStatus && viewModel.isFilteringByAssignee {
+                Button("Clear Status") {
+                    viewModel.clearStatusFilter()
+                }
+                .buttonStyle(.borderless)
+                .font(metrics.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
+        }
+    }
+
     private func updateHover(
         hovering: Bool,
         id: String,
@@ -152,6 +203,92 @@ struct AssigneeFilterBar: View {
         } else if hoveredTooltip?.id == id {
             hoveredTooltip = nil
         }
+    }
+}
+
+private struct StatusFilterPillButton: View {
+    let option: StatusFilterOption
+    let isSelected: Bool
+    let isDimmed: Bool
+    let action: () -> Void
+
+    @Environment(ZoomController.self) private var zoomController
+    @State private var isHovered = false
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: metrics.pt(5)) {
+                Text(option.status.name)
+                    .font(metrics.font(11, weight: .semibold))
+                    .foregroundStyle(foregroundColor)
+                    .lineLimit(1)
+
+                Text("\(option.issueCount)")
+                    .font(metrics.font(10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(foregroundColor.opacity(0.75))
+            }
+            .padding(.horizontal, metrics.pt(9))
+            .padding(.vertical, metrics.pt(3.5))
+            .background(backgroundColor, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(borderColor, lineWidth: isSelected ? 1.5 : 1)
+            )
+            .opacity(isDimmed && !isHovered ? 0.45 : 1.0)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    private var accentColor: Color {
+        if option.status.isBlocked {
+            return .red
+        }
+        switch option.status.category {
+        case .todo:
+            return Color(nsColor: .secondaryLabelColor)
+        case .inProgress:
+            return .blue
+        case .done:
+            return .green
+        }
+    }
+
+    private var foregroundColor: Color {
+        if isSelected {
+            return accentColor
+        }
+        return accentColor
+    }
+
+    private var backgroundColor: Color {
+        if option.status.isBlocked {
+            return Color.red.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
+        }
+        switch option.status.category {
+        case .todo:
+            return Color(nsColor: .quaternaryLabelColor).opacity(isSelected ? 0.55 : (isHovered ? 0.42 : 0.3))
+        case .inProgress:
+            return Color.blue.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
+        case .done:
+            return Color.green.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
+        }
+    }
+
+    private var borderColor: Color {
+        if isSelected {
+            return option.status.category == .todo && !option.status.isBlocked
+                ? Color.accentColor
+                : accentColor.opacity(0.85)
+        }
+        return isHovered ? accentColor.opacity(0.45) : Color.clear
     }
 }
 

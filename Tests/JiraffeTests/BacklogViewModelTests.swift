@@ -222,5 +222,25 @@ struct BacklogViewModelTests {
         vm.clearAssigneeFilter()
         #expect(!vm.isFilteringByAssignee)
         #expect(vm.filteredSections.count == 3)
+
+        // Status options sorted in workflow order (Backlog, To Do -> In Progress -> Done)
+        #expect(vm.availableStatuses.map(\.status.name) == ["Backlog", "To Do", "In Progress", "Done"])
+
+        // Filter by single status
+        vm.toggleStatusFilter("In Progress")
+        #expect(vm.isFilteringByStatus)
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-1"])
+
+        // Multi-select statuses + combine with assignee filter
+        vm.toggleStatusFilter("Done")
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-1", "DEMO-2"])
+
+        vm.toggleAssigneeFilter("u-bob")
+        #expect(vm.filteredSections.flatMap(\.tickets).map(\.key) == ["DEMO-2"])
+
+        // Clear all filters
+        vm.clearAllFilters()
+        #expect(!vm.isFiltering)
+        #expect(vm.filteredSections.count == 3)
     }
 }

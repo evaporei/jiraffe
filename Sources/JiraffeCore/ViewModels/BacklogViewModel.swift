@@ -13,6 +13,18 @@ public struct AssigneeFilterOption: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct StatusFilterOption: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let status: TicketStatus
+    public let issueCount: Int
+
+    public init(id: String, status: TicketStatus, issueCount: Int) {
+        self.id = id
+        self.status = status
+        self.issueCount = issueCount
+    }
+}
+
 @MainActor
 @Observable
 public final class BacklogViewModel {
@@ -26,6 +38,7 @@ public final class BacklogViewModel {
     public var searchText: String = ""
     public var selectedTicketID: String?
     public var selectedAssigneeIDs: Set<String> = []
+    public var selectedStatusNames: Set<String> = []
     public var hideEmptySprints: Bool = false {
         didSet {
             guard !isHydrating, hideEmptySprints != oldValue else { return }
@@ -57,6 +70,9 @@ public final class BacklogViewModel {
             self.hideEmptySprints = savedUI.hideEmptySprints
             if let savedAssignees = savedUI.selectedAssigneeIDs {
                 self.selectedAssigneeIDs = Set(savedAssignees)
+            }
+            if let savedStatuses = savedUI.selectedStatusNames {
+                self.selectedStatusNames = Set(savedStatuses)
             }
             if let savedExpanded = savedUI.expandedSectionIDs {
                 self.expandedSectionIDs = Set(savedExpanded)
@@ -93,8 +109,12 @@ public final class BacklogViewModel {
         !selectedAssigneeIDs.isEmpty
     }
 
+    public var isFilteringByStatus: Bool {
+        !selectedStatusNames.isEmpty
+    }
+
     public var isFiltering: Bool {
-        isSearching || isFilteringByAssignee
+        isSearching || isFilteringByAssignee || isFilteringByStatus
     }
 
     public var availableAssignees: [AssigneeFilterOption] {
@@ -121,6 +141,34 @@ public final class BacklogViewModel {
         }
     }
 
+    public var availableStatuses: [StatusFilterOption] {
+        guard let snapshot else { return [] }
+        var counts: [String: Int] = [:]
+        var byName: [String: TicketStatus] = [:]
+
+        for section in snapshot.sections {
+            for ticket in section.tickets {
+                let name = ticket.status.name
+                counts[name, default: 0] += 1
+                if byName[name] == nil {
+                    byName[name] = ticket.status
+                }
+            }
+        }
+
+        return byName.map { name, status in
+            StatusFilterOption(id: name, status: status, issueCount: counts[name] ?? 0)
+        }
+        .sorted { lhs, rhs in
+            let lKey = Self.statusSortKey(lhs.status)
+            let rKey = Self.statusSortKey(rhs.status)
+            if lKey != rKey {
+                return lKey < rKey
+            }
+            return lhs.status.name.localizedCaseInsensitiveCompare(rhs.status.name) == .orderedAscending
+        }
+    }
+
     public var unassignedTicketCount: Int {
         guard let snapshot else { return 0 }
         return snapshot.sections.reduce(0) { sum, section in
@@ -132,9 +180,10 @@ public final class BacklogViewModel {
         guard let snapshot else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeAssignees = selectedAssigneeIDs
+        let activeStatuses = selectedStatusNames
 
         return snapshot.sections.compactMap { section in
-            if query.isEmpty && activeAssignees.isEmpty {
+            if query.isEmpty && activeAssignees.isEmpty && activeStatuses.isEmpty {
                 if hideEmptySprints && !section.isBacklog && section.tickets.isEmpty {
                     return nil
                 }
@@ -147,6 +196,9 @@ public final class BacklogViewModel {
                     if !activeAssignees.contains(ticketAssigneeID) {
                         return false
                     }
+                }
+                if !activeStatuses.isEmpty && !activeStatuses.contains(ticket.status.name) {
+                    return false
                 }
                 if !query.isEmpty && !Self.ticketMatches(ticket, query: query) {
                     return false
@@ -193,6 +245,35 @@ public final class BacklogViewModel {
 
     public func isAssigneeSelected(_ assigneeID: String) -> Bool {
         selectedAssigneeIDs.contains(assigneeID)
+    }
+
+    public func toggleStatusFilter(_ statusName: String) {
+        if selectedStatusNames.contains(statusName) {
+            selectedStatusNames.remove(statusName)
+        } else {
+            selectedStatusNames.insert(statusName)
+        }
+        persistUIState()
+    }
+
+    public func clearStatusFilter() {
+        guard !selectedStatusNames.isEmpty else { return }
+        selectedStatusNames.removeAll()
+        persistUIState()
+    }
+
+    public func isStatusSelected(_ statusName: String) -> Bool {
+        selectedStatusNames.contains(statusName)
+    }
+
+    public func clearAllFilters() {
+        let hadFilters = !selectedAssigneeIDs.isEmpty || !selectedStatusNames.isEmpty
+        selectedAssigneeIDs.removeAll()
+        selectedStatusNames.removeAll()
+        searchText = ""
+        if hadFilters {
+            persistUIState()
+        }
     }
 
     public func selectTicket(_ ticketID: String) {
@@ -271,9 +352,35 @@ public final class BacklogViewModel {
             PersistedBacklogState(
                 expandedSectionIDs: hasInitializedExpansion ? expandedSectionIDs.sorted() : nil,
                 hideEmptySprints: hideEmptySprints,
-                selectedAssigneeIDs: selectedAssigneeIDs.isEmpty ? nil : selectedAssigneeIDs.sorted()
+                selectedAssigneeIDs: selectedAssigneeIDs.isEmpty ? nil : selectedAssigneeIDs.sorted(),
+                selectedStatusNames: selectedStatusNames.isEmpty ? nil : selectedStatusNames.sorted()
             )
         )
+    }
+
+    private static let preferredStatusOrder: [String: Int] = [
+        "backlog": 0,
+        "open": 1,
+        "to do": 2,
+        "ready": 3,
+        "blocked": 4,
+        "discovery": 10,
+        "in progress": 11,
+        "code review": 12,
+        "ready for deployment": 13,
+        "ready for qa": 14,
+        "testing": 15,
+        "done": 20
+    ]
+
+    private static func statusSortKey(_ status: TicketStatus) -> (Int, Int) {
+        let categoryRank: Int = switch status.category {
+        case .todo: 0
+        case .inProgress: 1
+        case .done: 2
+        }
+        let workflowRank = preferredStatusOrder[status.name.lowercased()] ?? 50
+        return (categoryRank, workflowRank)
     }
 
     // MARK: - Helpers

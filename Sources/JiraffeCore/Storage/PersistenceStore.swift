@@ -14,15 +14,18 @@ public struct PersistedBacklogState: Sendable, Equatable, Codable {
     public let expandedSectionIDs: [String]?
     public let hideEmptySprints: Bool
     public let selectedAssigneeIDs: [String]?
+    public let selectedStatusNames: [String]?
 
     public init(
         expandedSectionIDs: [String]?,
         hideEmptySprints: Bool,
-        selectedAssigneeIDs: [String]? = nil
+        selectedAssigneeIDs: [String]? = nil,
+        selectedStatusNames: [String]? = nil
     ) {
         self.expandedSectionIDs = expandedSectionIDs
         self.hideEmptySprints = hideEmptySprints
         self.selectedAssigneeIDs = selectedAssigneeIDs
+        self.selectedStatusNames = selectedStatusNames
     }
 }
 
