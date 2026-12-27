@@ -9,7 +9,13 @@ import UniformTypeIdentifiers
 @MainActor
 enum DemoMediaRenderer {
     private static let defaultWindowSize = NSSize(width: 1260, height: 800)
-    private static let ticketWindowSize = NSSize(width: 1260, height: 1120)
+    private static let ticketWindowSize = NSSize(width: 1260, height: 960)
+    private static let sidebarWidth: CGFloat = 235
+
+    private enum TitlebarMode {
+        case board(title: String, subtitle: String, searchQuery: String = "")
+        case ticket(key: String, issueType: String)
+    }
 
     static func renderAll(to outputDirectory: URL) throws {
         let app = NSApplication.shared
@@ -21,6 +27,7 @@ enum DemoMediaRenderer {
         // 1. Board screenshot (with JRF-404 highlighted)
         let boardCG = try captureFrame(
             size: defaultWindowSize,
+            titlebar: .board(title: "Savanna Core", subtitle: "JRF · 11 issues"),
             configure: { tabStore, viewModel in
                 tabStore.select("board-4242")
                 viewModel.selectTicket("10404")
@@ -28,9 +35,10 @@ enum DemoMediaRenderer {
         )
         try writePNG(boardCG, to: outputDirectory.appendingPathComponent("board.png"))
 
-        // 2. Ticket Detail screenshot (taller frame so Description, Linked Items, Comments, Details & PR are all visible!)
+        // 2. Ticket Detail screenshot
         let ticketFullCG = try captureFrame(
             size: ticketWindowSize,
+            titlebar: .ticket(key: "JRF-404", issueType: "Bug"),
             configure: { tabStore, _ in
                 tabStore.select("ticket-JRF-404")
             }
@@ -40,9 +48,10 @@ enum DemoMediaRenderer {
         // 3. Spotlight Quick Open screenshot (⌘T over board with "JRF-" typed)
         let quickOpenCG = try captureFrame(
             size: defaultWindowSize,
+            titlebar: .board(title: "Savanna Core", subtitle: "JRF · 11 issues"),
             showQuickOpen: true,
             demoQuickOpenQuery: "JRF-",
-            pumpSeconds: 1.1,
+            pumpSeconds: 0.9,
             configure: { tabStore, _ in
                 tabStore.select("board-4242")
             }
@@ -52,6 +61,7 @@ enum DemoMediaRenderer {
         // 4. Consistent 1260x800 keyframes for animated GIF
         let filteredBoardCG = try captureFrame(
             size: defaultWindowSize,
+            titlebar: .board(title: "Savanna Core", subtitle: "JRF · 2 of 11 issues"),
             configure: { tabStore, viewModel in
                 tabStore.select("board-4242")
                 viewModel.toggleAssigneeFilter(DemoData.grace.filterID)
@@ -60,6 +70,7 @@ enum DemoMediaRenderer {
 
         let quickOpenTypedCG = try captureFrame(
             size: defaultWindowSize,
+            titlebar: .board(title: "Savanna Core", subtitle: "JRF · 11 issues"),
             showQuickOpen: true,
             demoQuickOpenQuery: "JRF-404",
             pumpSeconds: 0.75,
@@ -70,6 +81,7 @@ enum DemoMediaRenderer {
 
         let ticketGifCG = try captureFrame(
             size: defaultWindowSize,
+            titlebar: .ticket(key: "JRF-404", issueType: "Bug"),
             configure: { tabStore, _ in
                 tabStore.select("ticket-JRF-404")
             }
@@ -77,6 +89,7 @@ enum DemoMediaRenderer {
 
         let ticketFindCG = try captureFrame(
             size: defaultWindowSize,
+            titlebar: .ticket(key: "JRF-404", issueType: "Bug"),
             demoFindQuery: "giraffe",
             configure: { tabStore, _ in
                 tabStore.select("ticket-JRF-404")
@@ -103,6 +116,7 @@ enum DemoMediaRenderer {
 
     private static func captureFrame(
         size: NSSize,
+        titlebar: TitlebarMode,
         showQuickOpen: Bool = false,
         demoQuickOpenQuery: String = "",
         demoFindQuery: String? = nil,
@@ -113,28 +127,42 @@ enum DemoMediaRenderer {
         let zoomController = ZoomController(defaultsSuiteName: "com.jiraffe.demo-render.\(UUID().uuidString)")
         configure(stores.tabStore, stores.viewModel)
 
-        let rootView = DemoCaptureWrapper(
-            tabStore: stores.tabStore,
-            viewModel: stores.viewModel,
-            detailStore: stores.detailStore,
-            inspectorLayoutStore: stores.inspectorLayoutStore,
-            zoomController: zoomController,
-            initialShowQuickOpen: showQuickOpen,
-            demoQuickOpenQuery: demoQuickOpenQuery,
-            demoFindQuery: demoFindQuery
+        let rootView = VStack(spacing: 0) {
+            DemoMacOSTitlebar(mode: titlebar, sidebarWidth: sidebarWidth)
+
+            Divider()
+                .overlay(Color.black.opacity(0.45))
+
+            DemoCaptureWrapper(
+                tabStore: stores.tabStore,
+                viewModel: stores.viewModel,
+                detailStore: stores.detailStore,
+                inspectorLayoutStore: stores.inspectorLayoutStore,
+                zoomController: zoomController,
+                initialShowQuickOpen: showQuickOpen,
+                demoQuickOpenQuery: demoQuickOpenQuery,
+                demoFindQuery: demoFindQuery
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
         )
         .preferredColorScheme(.dark)
         .environment(\.locale, Locale(identifier: "en_US"))
 
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -4000, y: -4000), size: size),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         window.appearance = NSAppearance(named: .darkAqua)
-        window.titlebarAppearsTransparent = false
-        window.title = "Jiraffe"
+        window.isOpaque = false
+        window.backgroundColor = .clear
 
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = NSRect(origin: .zero, size: size)
@@ -180,6 +208,133 @@ enum DemoMediaRenderer {
             throw NSError(domain: "DemoMediaRenderer", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to extract CGImage"])
         }
         return cgImage
+    }
+
+    private struct DemoMacOSTitlebar: View {
+        let mode: TitlebarMode
+        let sidebarWidth: CGFloat
+
+        var body: some View {
+            HStack(spacing: 0) {
+                // Left sidebar portion of the unified macOS titlebar
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Color(red: 1.0, green: 0.373, blue: 0.337)).frame(width: 12, height: 12)
+                        Circle().fill(Color(red: 1.0, green: 0.741, blue: 0.180)).frame(width: 12, height: 12)
+                        Circle().fill(Color(red: 0.153, green: 0.788, blue: 0.247)).frame(width: 12, height: 12)
+                    }
+
+                    Spacer().frame(width: 14)
+
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+                }
+                .padding(.leading, 18)
+                .padding(.trailing, 12)
+                .frame(width: sidebarWidth, height: 50)
+                .background(Color(nsColor: .underPageBackgroundColor))
+
+                Rectangle()
+                    .fill(Color.black.opacity(0.45))
+                    .frame(width: 1, height: 50)
+
+                // Right detail portion of the unified macOS toolbar
+                HStack(spacing: 14) {
+                    switch mode {
+                    case .board(let title, let subtitle, let searchQuery):
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(subtitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 14) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 3) {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 15, weight: .regular))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.secondary)
+
+                            Text("16:25")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(.secondary)
+
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14.5, weight: .regular))
+                                .foregroundStyle(.secondary)
+
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 14.5, weight: .regular))
+                                .foregroundStyle(.secondary)
+
+                            // Native-style macOS toolbar search field
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Text(searchQuery.isEmpty ? "Filter by key, summary, status, or assignee (⌘F)" : searchQuery)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(searchQuery.isEmpty ? .tertiary : .primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(width: 220, height: 27)
+                            .background(
+                                Color.white.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
+                            )
+                        }
+
+                    case .ticket(let key, let issueType):
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(key)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(issueType)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 16) {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 14, weight: .regular))
+                            Image(systemName: "safari")
+                                .font(.system(size: 14.5, weight: .regular))
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14.5, weight: .regular))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13.5, weight: .medium))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: 50, maxHeight: 50)
+                .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
     }
 
     private static func writePNG(_ image: CGImage, to url: URL) throws {
