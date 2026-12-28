@@ -580,8 +580,7 @@ public final class BacklogViewModel {
     @discardableResult
     public func moveTicket(
         key: String,
-        toSectionID destinationSectionID: String,
-        beforeTicketKey: String? = nil
+        toSectionID destinationSectionID: String
     ) async -> Bool {
         guard let previousSnapshot = snapshot else { return false }
 
@@ -589,30 +588,19 @@ public final class BacklogViewModel {
             section.tickets.contains(where: { $0.key == key })
         }),
               let sourceTicketIndex = previousSnapshot.sections[sourceSectionIndex].tickets.firstIndex(where: { $0.key == key }),
-              let destSectionIndex = previousSnapshot.sections.firstIndex(where: { $0.id == destinationSectionID })
+              let destSectionIndex = previousSnapshot.sections.firstIndex(where: { $0.id == destinationSectionID }),
+              sourceSectionIndex != destSectionIndex
         else {
-            return false
-        }
-
-        let isSameSection = sourceSectionIndex == destSectionIndex
-        if isSameSection && (beforeTicketKey == nil || beforeTicketKey == key) {
             return false
         }
 
         let movingTicket = previousSnapshot.sections[sourceSectionIndex].tickets[sourceTicketIndex]
         let destSection = previousSnapshot.sections[destSectionIndex]
 
-        // Build updated sections optimistically
+        // Build updated sections optimistically (cross-sprint / backlog move only; no reordering)
         var newSections = previousSnapshot.sections.map { $0.tickets }
         newSections[sourceSectionIndex].remove(at: sourceTicketIndex)
-
-        if let beforeTicketKey,
-           let targetIndex = newSections[destSectionIndex].firstIndex(where: { $0.key == beforeTicketKey })
-        {
-            newSections[destSectionIndex].insert(movingTicket, at: targetIndex)
-        } else {
-            newSections[destSectionIndex].append(movingTicket)
-        }
+        newSections[destSectionIndex].append(movingTicket)
 
         let rebuiltSections = zip(previousSnapshot.sections, newSections).map { section, tickets in
             BacklogSection(
@@ -628,8 +616,6 @@ public final class BacklogViewModel {
             fetchedAt: previousSnapshot.fetchedAt
         )
 
-        guard updatedSnapshot != previousSnapshot else { return false }
-
         errorMessage = nil
         updatingTicketKeys.insert(key)
         defer { updatingTicketKeys.remove(key) }
@@ -640,24 +626,9 @@ public final class BacklogViewModel {
             let client = try resolvedClient()
             switch destSection.kind {
             case .sprint(let sprint):
-                if isSameSection, let beforeTicketKey {
-                    try await client.rankIssue(key: key, beforeIssueKey: beforeTicketKey)
-                } else {
-                    try await client.moveIssueToSprint(
-                        key: key,
-                        sprintId: sprint.id,
-                        rankBeforeIssue: beforeTicketKey
-                    )
-                }
+                try await client.moveIssueToSprint(key: key, sprintId: sprint.id)
             case .backlog:
-                if isSameSection, let beforeTicketKey {
-                    try await client.rankIssue(key: key, beforeIssueKey: beforeTicketKey)
-                } else {
-                    try await client.moveIssueToBacklog(key: key)
-                    if let beforeTicketKey {
-                        try? await client.rankIssue(key: key, beforeIssueKey: beforeTicketKey)
-                    }
-                }
+                try await client.moveIssueToBacklog(key: key)
             }
             persistenceStore.saveBoardSnapshot(updatedSnapshot)
             return true

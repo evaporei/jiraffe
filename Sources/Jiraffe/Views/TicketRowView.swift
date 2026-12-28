@@ -20,7 +20,6 @@ struct TicketRowView: View {
     let moveDestinations: [BacklogSection]
     let isSelected: Bool
     let isUpdating: Bool
-    let isDropTarget: Bool
     let browseURL: URL?
     let editCallbacks: TicketRowEditCallbacks
     let onSelect: () -> Void
@@ -256,13 +255,6 @@ struct TicketRowView: View {
                     .frame(width: 3)
             }
         }
-        .overlay(alignment: .top) {
-            if isDropTarget {
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(Color.accentColor)
-                    .frame(height: 2)
-            }
-        }
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
@@ -273,6 +265,7 @@ struct TicketRowView: View {
         .modifier(ConditionalDraggableModifier(isEnabled: !isEditingSummary, payload: ticket.key) {
             dragPreview
                 .onAppear {
+                    onSelect()
                     onBeginDrag()
                 }
         })

@@ -13,11 +13,10 @@ struct SprintSectionView: View {
     let browseURLProvider: (Ticket) -> URL?
     let onSelectTicket: (Ticket) -> Void
     let onOpenTicket: (Ticket) -> Void
-    let onMoveTicket: (String, String, String?) -> Void
+    let onMoveTicket: (String, String) -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isSectionDropTargeted = false
-    @State private var dropTargetTicketKey: String?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -29,7 +28,7 @@ struct SprintSectionView: View {
     }
 
     private var showsSectionDropHighlight: Bool {
-        isSectionDropTargeted && dropTargetTicketKey == nil && !isDraggingTicketAlreadyInSection
+        isSectionDropTargeted && !isDraggingTicketAlreadyInSection
     }
 
     var body: some View {
@@ -59,39 +58,17 @@ struct SprintSectionView: View {
                                 moveDestinations: allSections,
                                 isSelected: selectedTicketID == ticket.id,
                                 isUpdating: updatingTicketKeys.contains(ticket.key),
-                                isDropTarget: dropTargetTicketKey == ticket.key && draggedTicketKey != ticket.key,
                                 browseURL: browseURLProvider(ticket),
                                 editCallbacks: editCallbacks,
                                 onSelect: { onSelectTicket(ticket) },
                                 onOpenTicket: onOpenTicket,
                                 onMoveToSection: { destinationID in
-                                    onMoveTicket(ticket.key, destinationID, nil)
+                                    onMoveTicket(ticket.key, destinationID)
                                 },
                                 onBeginDrag: {
                                     draggedTicketKey = ticket.key
                                 }
                             )
-                            .dropDestination(for: String.self) { items, _ in
-                                defer {
-                                    draggedTicketKey = nil
-                                    dropTargetTicketKey = nil
-                                    isSectionDropTargeted = false
-                                }
-                                guard let sourceKey = items.first,
-                                      TicketKeyParser.isValidTicketKey(sourceKey),
-                                      sourceKey != ticket.key
-                                else {
-                                    return false
-                                }
-                                onMoveTicket(sourceKey, section.id, ticket.key)
-                                return true
-                            } isTargeted: { targeted in
-                                if targeted {
-                                    dropTargetTicketKey = ticket.key
-                                } else if dropTargetTicketKey == ticket.key {
-                                    dropTargetTicketKey = nil
-                                }
-                            }
                             if index < section.tickets.count - 1 {
                                 Divider()
                                     .padding(.leading, metrics.pt(38))
@@ -121,15 +98,15 @@ struct SprintSectionView: View {
         .dropDestination(for: String.self) { items, _ in
             defer {
                 draggedTicketKey = nil
-                dropTargetTicketKey = nil
                 isSectionDropTargeted = false
             }
             guard let sourceKey = items.first,
-                  TicketKeyParser.isValidTicketKey(sourceKey)
+                  TicketKeyParser.isValidTicketKey(sourceKey),
+                  !section.tickets.contains(where: { $0.key == sourceKey })
             else {
                 return false
             }
-            onMoveTicket(sourceKey, section.id, nil)
+            onMoveTicket(sourceKey, section.id)
             return true
         } isTargeted: { targeted in
             isSectionDropTargeted = targeted

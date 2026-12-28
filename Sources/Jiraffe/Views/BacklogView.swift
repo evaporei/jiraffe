@@ -211,12 +211,11 @@ struct BacklogView: View {
                                         viewModel.selectTicket(ticket.id)
                                     },
                                     onOpenTicket: onOpenTicket,
-                                    onMoveTicket: { ticketKey, destinationSectionID, beforeTicketKey in
+                                    onMoveTicket: { ticketKey, destinationSectionID in
                                         Task {
                                             if await viewModel.moveTicket(
                                                 key: ticketKey,
-                                                toSectionID: destinationSectionID,
-                                                beforeTicketKey: beforeTicketKey
+                                                toSectionID: destinationSectionID
                                             ) {
                                                 let destSprint = viewModel.section(forID: destinationSectionID)?.sprint
                                                 ticketDetailStore.applyExternalSprintMove(

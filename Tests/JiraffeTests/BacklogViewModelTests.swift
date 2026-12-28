@@ -430,23 +430,28 @@ struct BacklogViewModelTests {
             clientFactory: { JiraClient(config: $0, transport: transport) }
         )
 
-        // 1. Move DEMO-1 from Sprint 1 to Sprint 2 before DEMO-2
-        let movedToSprint2 = await vm.moveTicket(key: "DEMO-1", toSectionID: "sprint-102", beforeTicketKey: "DEMO-2")
+        // 1. Dropping onto the same sprint is a no-op (no reordering / no API call)
+        let sameSprintNoOp = await vm.moveTicket(key: "DEMO-1", toSectionID: "sprint-101")
+        #expect(!sameSprintNoOp)
+        #expect(transport.paths.isEmpty)
+
+        // 2. Move DEMO-1 from Sprint 1 to Sprint 2
+        let movedToSprint2 = await vm.moveTicket(key: "DEMO-1", toSectionID: "sprint-102")
         #expect(movedToSprint2)
         #expect(vm.snapshot?.sections[0].tickets.isEmpty == true)
-        #expect(vm.snapshot?.sections[1].tickets.map(\.key) == ["DEMO-1", "DEMO-2"])
+        #expect(vm.snapshot?.sections[1].tickets.map(\.key) == ["DEMO-2", "DEMO-1"])
         #expect(vm.snapshot?.sections[1].pointsSummary.inProgress == 5)
         #expect(vm.snapshot?.sections[1].pointsSummary.todo == 3)
         #expect(transport.paths.last == "POST /rest/agile/1.0/sprint/102/issue")
 
-        // 2. Move DEMO-2 from Sprint 2 to Backlog
+        // 3. Move DEMO-2 from Sprint 2 to Backlog
         let movedToBacklog = await vm.moveTicket(key: "DEMO-2", toSectionID: "backlog")
         #expect(movedToBacklog)
         #expect(vm.snapshot?.sections[1].tickets.map(\.key) == ["DEMO-1"])
         #expect(vm.snapshot?.sections[2].tickets.map(\.key) == ["DEMO-3", "DEMO-2"])
         #expect(transport.paths.last == "POST /rest/agile/1.0/backlog/issue")
 
-        // 3. Failure rolls back cleanly
+        // 4. Failure rolls back cleanly
         transport.shouldFail = true
         let failedMove = await vm.moveTicket(key: "DEMO-3", toSectionID: "sprint-101")
         #expect(!failedMove)
