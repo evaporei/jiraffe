@@ -68,7 +68,15 @@ struct StatusEditorPopover: View {
             ForEach(transitions) { transition in
                 let isCurrent = transition.toStatus.name.caseInsensitiveCompare(currentStatusName) == .orderedSame
                 PopoverOptionRow(isSelected: isCurrent) {
-                    StatusBadgeView(status: transition.toStatus)
+                    HStack(spacing: 6) {
+                        StatusBadgeView(status: transition.toStatus)
+                        if transition.requiresPrompt && !isCurrent {
+                            Image(systemName: "rectangle.and.pencil.and.ellipsis")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .help("Requires fields before transitioning")
+                        }
+                    }
                 } action: {
                     dismiss()
                     if !isCurrent {

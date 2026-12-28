@@ -14,6 +14,7 @@ struct BacklogView: View {
     @State private var isSearchPresented = false
     @State private var hasMounted = false
     @State private var draggedTicketKey: String?
+    @State private var pendingTransitionPrompt: PendingTransitionPrompt?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -36,6 +37,32 @@ struct BacklogView: View {
         )
         .onAppear {
             hasMounted = true
+        }
+        .sheet(item: $pendingTransitionPrompt) { prompt in
+            TransitionScreenSheet(
+                prompt: prompt,
+                availableSprints: viewModel.availableSprints,
+                boardAssignees: viewModel.availableAssignees.map(\.assignee),
+                fetchPrefill: { key, fields in
+                    await viewModel.fetchTransitionPrefill(for: key, fields: fields)
+                },
+                searchAssignableUsers: { query in
+                    try await viewModel.searchAssignableUsers(query: query)
+                },
+                onSubmit: { fields, comment in
+                    try await viewModel.submitTransitionPrompt(
+                        ticketKey: prompt.ticketKey,
+                        transition: prompt.transition,
+                        fields: fields,
+                        comment: comment
+                    )
+                    await ticketDetailStore.syncAfterTransitionPrompt(
+                        key: prompt.ticketKey,
+                        status: prompt.transition.toStatus,
+                        estimationFieldId: viewModel.snapshot?.estimationFieldId
+                    )
+                }
+            )
         }
         .onChange(of: focusSearchTrigger) { _, _ in
             guard hasMounted else { return }
@@ -261,12 +288,21 @@ struct BacklogView: View {
                 }
             },
             onUpdateStatus: { ticket, transition in
-                Task {
-                    if await viewModel.updateStatus(ticketKey: ticket.key, transition: transition) {
-                        ticketDetailStore.applyInlineBoardEdit(
-                            key: ticket.key,
-                            status: transition.toStatus
-                        )
+                if transition.requiresPrompt {
+                    pendingTransitionPrompt = PendingTransitionPrompt(
+                        ticketKey: ticket.key,
+                        ticketSummary: ticket.summary,
+                        currentStatus: ticket.status,
+                        transition: transition
+                    )
+                } else {
+                    Task {
+                        if await viewModel.updateStatus(ticketKey: ticket.key, transition: transition) {
+                            ticketDetailStore.applyInlineBoardEdit(
+                                key: ticket.key,
+                                status: transition.toStatus
+                            )
+                        }
                     }
                 }
             },

@@ -448,6 +448,23 @@ public final class BacklogViewModel {
         }
     }
 
+    public func fetchTransitionPrefill(
+        for ticketKey: String,
+        fields: [JiraTransitionField]
+    ) async -> [String: DynamicFieldUpdatePayload] {
+        guard !fields.isEmpty else { return [:] }
+        do {
+            let client = try resolvedClient()
+            return try await client.fetchIssueTransitionPrefill(
+                issueKey: ticketKey,
+                fields: fields,
+                availableSprints: availableSprints
+            )
+        } catch {
+            return [:]
+        }
+    }
+
     public func searchAssignableUsers(query: String) async throws -> [Assignee] {
         let client = try resolvedClient()
         let projectKey = snapshot?.board.projectKey ?? "DEMO"
@@ -514,15 +531,44 @@ public final class BacklogViewModel {
     @discardableResult
     public func updateStatus(
         ticketKey: String,
-        transition: JiraTransition
+        transition: JiraTransition,
+        fields: [String: DynamicFieldUpdatePayload] = [:],
+        comment: String? = nil
     ) async -> Bool {
         await performOptimisticTicketUpdate(
             ticketKey: ticketKey,
             transform: { $0.updating(status: transition.toStatus) },
             remoteUpdate: { client, _ in
-                try await client.transitionIssue(key: ticketKey, transitionId: transition.id)
+                try await client.transitionIssue(
+                    key: ticketKey,
+                    transitionId: transition.id,
+                    fields: fields,
+                    comment: comment
+                )
             }
         )
+    }
+
+    /// Executes a transition with prompted fields/comment, throwing on Jira validation errors
+    /// so the transition modal can display the error inline without dismissing.
+    public func submitTransitionPrompt(
+        ticketKey: String,
+        transition: JiraTransition,
+        fields: [String: DynamicFieldUpdatePayload],
+        comment: String?
+    ) async throws {
+        let client = try resolvedClient()
+        try await client.transitionIssue(
+            key: ticketKey,
+            transitionId: transition.id,
+            fields: fields,
+            comment: comment
+        )
+        applyExternalTicketEdit(key: ticketKey, status: transition.toStatus)
+
+        if fields.values.contains(where: { if case .sprint = $0 { return true }; return false }) {
+            await refresh()
+        }
     }
 
     @discardableResult

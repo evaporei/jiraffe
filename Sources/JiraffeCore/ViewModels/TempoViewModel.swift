@@ -202,6 +202,310 @@ public final class TempoViewModel {
         await refresh(knownTickets: knownTickets)
     }
 
+    /// Returns deduplicated candidate issues (from cached Tempo worklogs, suggestions, and board tickets)
+    /// for instant type-ahead in the Log Time sheet.
+    public func candidateIssues(knownTickets: [Ticket] = []) -> [TempoIssueSummary] {
+        var seenKeys = Set<String>()
+        var result: [TempoIssueSummary] = []
+
+        func appendIfNew(_ item: TempoIssueSummary) {
+            let key = item.key.uppercased()
+            guard !key.isEmpty, seenKeys.insert(key).inserted else { return }
+            result.append(item)
+        }
+
+        // 1. Current week's logged worklogs & suggestions (most likely targets)
+        for day in displayDays {
+            for wl in day.worklogs {
+                if let issue = wl.issue {
+                    appendIfNew(issue)
+                }
+            }
+            for suggestion in day.suggestions {
+                appendIfNew(suggestion.issue)
+            }
+        }
+
+        // 2. Previously cached Tempo issues across other visited weeks
+        for issue in cachedIssuesByID.values.sorted(by: { $0.key < $1.key }) {
+            appendIfNew(issue)
+        }
+
+        // 3. Board tickets
+        for ticket in knownTickets {
+            let numericID = Int(ticket.id) ?? 0
+            appendIfNew(
+                TempoIssueSummary(
+                    id: numericID,
+                    key: ticket.key,
+                    summary: ticket.summary,
+                    issueTypeName: ticket.issueTypeName,
+                    statusName: ticket.status.name
+                )
+            )
+        }
+
+        return result
+    }
+
+    /// Live Jira issue search for the Log Time issue picker (supports any Jira project/key/summary).
+    public func searchIssues(query: String) async throws -> [TempoIssueSummary] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        if demoMode {
+            let q = trimmed.lowercased()
+            return candidateIssues().filter {
+                $0.key.lowercased().contains(q) || $0.summary.lowercased().contains(q)
+            }
+        }
+
+        let config = try credentialProvider.resolve()
+        let jiraClient = JiraClient(config: config, transport: transport)
+        let tickets = try await jiraClient.searchIssues(query: trimmed, maxResults: 12)
+        return tickets.compactMap { ticket in
+            guard let numericID = Int(ticket.id) else { return nil }
+            let summary = TempoIssueSummary(
+                id: numericID,
+                key: ticket.key,
+                summary: ticket.summary,
+                issueTypeName: ticket.issueTypeName,
+                statusName: ticket.status.name
+            )
+            cachedIssuesByID[numericID] = summary
+            return summary
+        }
+    }
+
+    /// Logs a new worklog entry to Tempo v4 and immediately inserts it into the visible calendar week.
+    @discardableResult
+    public func logWorklog(
+        issue: TempoIssueSummary,
+        date: Date,
+        startTimeSeconds: Int,
+        timeSpentSeconds: Int,
+        description: String?
+    ) async throws -> TempoWorklog {
+        let clampedDuration = max(60, timeSpentSeconds)
+        let clampedStart = max(0, min(86_340, startTimeSeconds))
+        let startDateKey = TempoWeekMath.dateKey(for: date)
+        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDesc = (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
+
+        if demoMode {
+            let created = TempoWorklog(
+                id: Int.random(in: 100_000...999_999),
+                issueId: issue.id,
+                issue: issue,
+                startDate: startDateKey,
+                startTimeSeconds: clampedStart,
+                timeSpentSeconds: clampedDuration,
+                billableSeconds: clampedDuration,
+                description: normalizedDesc
+            )
+            insertWorklogIntoCache(created)
+            return created
+        }
+
+        let config = try credentialProvider.resolve()
+        guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
+            isMissingTempoToken = true
+            throw TempoClientError.missingToken
+        }
+
+        let jiraClient = JiraClient(config: config, transport: transport)
+        let tempoClient = TempoClient(apiToken: tempoToken, transport: transport)
+
+        let user: Assignee
+        if let cachedUser {
+            user = cachedUser
+        } else {
+            let fetchedUser = try await jiraClient.fetchCurrentUser()
+            self.cachedUser = fetchedUser
+            user = fetchedUser
+        }
+
+        guard let accountId = user.accountId, !accountId.isEmpty else {
+            throw TempoClientError.decodingError("Current Jira user does not have an accountId.")
+        }
+
+        // Resolve numeric Jira issueId if needed (e.g. from a local view event before detail load)
+        var resolvedIssue = issue
+        if resolvedIssue.id <= 0 {
+            let matches = try await jiraClient.searchIssues(query: issue.key, maxResults: 1)
+            if let match = matches.first, let numericID = Int(match.id) {
+                resolvedIssue = TempoIssueSummary(
+                    id: numericID,
+                    key: match.key,
+                    summary: match.summary,
+                    issueTypeName: match.issueTypeName,
+                    statusName: match.status.name
+                )
+            } else {
+                throw TempoClientError.httpError(
+                    statusCode: 400,
+                    message: "Could not resolve numeric Jira issue ID for \(issue.key)."
+                )
+            }
+        }
+
+        cachedIssuesByID[resolvedIssue.id] = resolvedIssue
+
+        let rawCreated = try await tempoClient.createWorklog(
+            authorAccountId: accountId,
+            issueId: resolvedIssue.id,
+            startDate: startDateKey,
+            startTimeSeconds: clampedStart,
+            timeSpentSeconds: clampedDuration,
+            description: normalizedDesc
+        )
+        let enriched = rawCreated.withIssue(resolvedIssue)
+        insertWorklogIntoCache(enriched)
+        return enriched
+    }
+
+    /// Deletes a logged worklog from Tempo v4 and removes it from the calendar.
+    public func deleteWorklog(_ worklog: TempoWorklog) async throws {
+        if !demoMode {
+            let config = try credentialProvider.resolve()
+            guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
+                isMissingTempoToken = true
+                throw TempoClientError.missingToken
+            }
+            let tempoClient = TempoClient(apiToken: tempoToken, transport: transport)
+            try await tempoClient.deleteWorklog(id: worklog.id)
+        }
+
+        removeWorklogFromCache(id: worklog.id, startDate: worklog.startDate)
+    }
+
+    private func insertWorklogIntoCache(_ worklog: TempoWorklog) {
+        let targetWeekKeys = weekCache.keys.filter { weekKey in
+            weekCache[weekKey]?.days.contains(where: { $0.dateKey == worklog.startDate }) == true
+        }
+        for weekKey in targetWeekKeys {
+            guard let existing = weekCache[weekKey] else { continue }
+            let updatedDays = existing.days.map { day -> TempoDayColumn in
+                guard day.dateKey == worklog.startDate else { return day }
+                var nextWorklogs = day.worklogs.filter { $0.id != worklog.id }
+                nextWorklogs.append(worklog)
+                nextWorklogs.sort { lhs, rhs in
+                    if lhs.startTimeSeconds != rhs.startTimeSeconds {
+                        return lhs.startTimeSeconds < rhs.startTimeSeconds
+                    }
+                    return lhs.id < rhs.id
+                }
+                return TempoDayColumn(
+                    dateKey: day.dateKey,
+                    date: day.date,
+                    requiredSeconds: day.requiredSeconds,
+                    dayType: day.dayType,
+                    worklogs: nextWorklogs,
+                    suggestions: day.suggestions
+                )
+            }
+            let rebuilt = rebuildSuggestions(for: TempoWeekSnapshot(
+                weekStart: existing.weekStart,
+                weekEnd: existing.weekEnd,
+                user: existing.user,
+                days: updatedDays,
+                fetchedAt: Date()
+            ))
+            weekCache[weekKey] = rebuilt
+            if snapshot?.weekStart == weekKey {
+                snapshot = rebuilt
+            }
+        }
+    }
+
+    private func removeWorklogFromCache(id: Int, startDate: String) {
+        for weekKey in weekCache.keys {
+            guard let existing = weekCache[weekKey],
+                  existing.days.contains(where: { $0.dateKey == startDate })
+            else { continue }
+            let updatedDays = existing.days.map { day -> TempoDayColumn in
+                guard day.dateKey == startDate else { return day }
+                return TempoDayColumn(
+                    dateKey: day.dateKey,
+                    date: day.date,
+                    requiredSeconds: day.requiredSeconds,
+                    dayType: day.dayType,
+                    worklogs: day.worklogs.filter { $0.id != id },
+                    suggestions: day.suggestions
+                )
+            }
+            let rebuilt = rebuildSuggestions(for: TempoWeekSnapshot(
+                weekStart: existing.weekStart,
+                weekEnd: existing.weekEnd,
+                user: existing.user,
+                days: updatedDays,
+                fetchedAt: Date()
+            ))
+            weekCache[weekKey] = rebuilt
+            if snapshot?.weekStart == weekKey {
+                snapshot = rebuilt
+            }
+        }
+    }
+
+    private func rebuildSuggestions(for target: TempoWeekSnapshot) -> TempoWeekSnapshot {
+        if demoMode {
+            // In demo mode, filter out any demo suggestion now covered by a newly logged worklog
+            let updatedDays = target.days.map { day -> TempoDayColumn in
+                let remaining = day.suggestions.filter { s in
+                    !day.worklogs.contains { wl in
+                        let same = (wl.issue?.key.caseInsensitiveCompare(s.displayKey) == .orderedSame)
+                            || (s.issue.id > 0 && wl.issueId == s.issue.id)
+                        guard same else { return false }
+                        return s.startTimeSeconds < (wl.endTimeSeconds + 1800)
+                            && s.endTimeSeconds > (wl.startTimeSeconds - 1800)
+                    }
+                }
+                return TempoDayColumn(
+                    dateKey: day.dateKey,
+                    date: day.date,
+                    requiredSeconds: day.requiredSeconds,
+                    dayType: day.dayType,
+                    worklogs: day.worklogs,
+                    suggestions: remaining
+                )
+            }
+            return TempoWeekSnapshot(
+                weekStart: target.weekStart,
+                weekEnd: target.weekEnd,
+                user: target.user,
+                days: updatedDays,
+                fetchedAt: target.fetchedAt
+            )
+        }
+
+        let weekKeys = Set(target.days.map(\.dateKey))
+        let allWorklogs = target.days.flatMap(\.worklogs)
+        let serverEvents = serverActivityByWeek[target.weekStart] ?? []
+        let suggestionsByDate = TempoSuggestionBuilder.buildSuggestions(
+            from: serverEvents + localActivityEvents,
+            loggedWorklogs: allWorklogs,
+            weekDateKeys: weekKeys
+        )
+        let updatedDays = target.days.map { day in
+            TempoDayColumn(
+                dateKey: day.dateKey,
+                date: day.date,
+                requiredSeconds: day.requiredSeconds,
+                dayType: day.dayType,
+                worklogs: day.worklogs,
+                suggestions: suggestionsByDate[day.dateKey] ?? []
+            )
+        }
+        return TempoWeekSnapshot(
+            weekStart: target.weekStart,
+            weekEnd: target.weekEnd,
+            user: target.user,
+            days: updatedDays,
+            fetchedAt: target.fetchedAt
+        )
+    }
+
     public func refresh(knownTickets: [Ticket] = []) async {
         guard !demoMode else { return }
 

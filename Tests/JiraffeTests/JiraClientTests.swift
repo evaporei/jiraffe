@@ -589,4 +589,164 @@ struct JiraClientTests {
         #expect(recorder.requests[2].body["issues"] as? [String] == ["DEMO-10"])
         #expect(recorder.requests[2].body["rankBeforeIssue"] as? String == "DEMO-11")
     }
+
+    @Test("Decodes transition screen fields, prefill values, and sends fields + comment on transition")
+    func decodesTransitionScreenAndSubmitsFields() async throws {
+        final class CaptureBox: @unchecked Sendable {
+            var transitionPostBody: [String: Any]?
+            var sawExpandFields = false
+        }
+        let box = CaptureBox()
+
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/issue/DEMO-5223/transitions", request.httpMethod == "GET" {
+                box.sawExpandFields = (url.query?.contains("expand=transitions.fields") == true)
+                let json = """
+                {
+                  "transitions": [
+                    {
+                      "id": "81",
+                      "name": "In Progress",
+                      "hasScreen": false,
+                      "to": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+                      "fields": {}
+                    },
+                    {
+                      "id": "61",
+                      "name": "Done",
+                      "hasScreen": true,
+                      "to": { "name": "Done", "statusCategory": { "key": "done" } },
+                      "fields": {
+                        "fixVersions": {
+                          "required": false,
+                          "name": "Fix versions",
+                          "schema": { "type": "array", "items": "version", "system": "fixVersions" },
+                          "allowedValues": [
+                            { "id": "45416", "name": "Release-2.0", "archived": false },
+                            { "id": "45417", "name": "Release-2.1", "archived": false }
+                          ]
+                        },
+                        "customfield_13992": {
+                          "required": true,
+                          "name": "Partner",
+                          "schema": { "type": "option", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select" },
+                          "allowedValues": [
+                            { "id": "24917", "value": "Acme" },
+                            { "id": "24987", "value": "Partner B" }
+                          ]
+                        },
+                        "resolution": {
+                          "required": true,
+                          "name": "Resolution",
+                          "schema": { "type": "resolution", "system": "resolution" },
+                          "allowedValues": [
+                            { "id": "10400", "name": "Done" },
+                            { "id": "6", "name": "Won't Do" }
+                          ]
+                        },
+                        "customfield_13090": {
+                          "required": false,
+                          "name": "Account",
+                          "schema": { "type": "option2", "custom": "com.atlassian.plugins.atlassian-connect-plugin:io.tempo.jira__account" },
+                          "allowedValues": [
+                            { "id": 62, "value": "Administration" },
+                            { "id": 64, "value": "Enhancement" }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+                """
+                return (Data(json.utf8), 200)
+            }
+
+            if url.path == "/rest/api/3/issue/DEMO-5223", request.httpMethod == "GET" {
+                let json = """
+                {
+                  "fields": {
+                    "customfield_13992": { "id": "24917", "value": "Acme" },
+                    "fixVersions": [{ "id": "45416", "name": "Release-2.0" }],
+                    "customfield_13090": { "id": 64, "value": "Enhancement" }
+                  }
+                }
+                """
+                return (Data(json.utf8), 200)
+            }
+
+            if url.path == "/rest/api/3/issue/DEMO-5223/transitions", request.httpMethod == "POST" {
+                box.transitionPostBody = request.httpBody.flatMap {
+                    try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+                }
+                return (Data(), 204)
+            }
+
+            return (Data("{}".utf8), 404)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let transitions = try await client.fetchTransitions(issueKey: "DEMO-5223")
+        #expect(box.sawExpandFields)
+        #expect(transitions.count == 2)
+
+        let inProgress = try #require(transitions.first(where: { $0.id == "81" }))
+        #expect(!inProgress.requiresPrompt)
+
+        let done = try #require(transitions.first(where: { $0.id == "61" }))
+        #expect(done.hasScreen)
+        #expect(done.requiresPrompt)
+        #expect(done.fields.count == 4)
+        // Required fields sorted first: Partner, Resolution
+        #expect(done.fields[0].name == "Partner")
+        #expect(done.fields[0].isRequired)
+        #expect(done.fields[1].name == "Resolution")
+        #expect(done.fields[1].isRequired)
+        #expect(done.fields[1].editKind == .singleOption(isNumericID: false))
+
+        let accountField = try #require(done.fields.first(where: { $0.id == "customfield_13090" }))
+        #expect(accountField.editKind == .singleOption(isNumericID: true))
+
+        // Verify prefill maps existing issue values accurately
+        let prefill = try await client.fetchIssueTransitionPrefill(issueKey: "DEMO-5223", fields: done.fields)
+        if case .singleOption(let partner, false) = prefill["customfield_13992"] {
+            #expect(partner?.id == "24917")
+        } else {
+            Issue.record("Expected prefilled Partner option")
+        }
+        if case .multiOption(let versions) = prefill["fixVersions"] {
+            #expect(versions.map(\.id) == ["45416"])
+        } else {
+            Issue.record("Expected prefilled fixVersions")
+        }
+        if case .singleOption(let acct, true) = prefill["customfield_13090"] {
+            #expect(acct?.id == "64")
+        } else {
+            Issue.record("Expected prefilled numeric Account option")
+        }
+
+        // Submit transition with fields + comment
+        try await client.transitionIssue(
+            key: "DEMO-5223",
+            transitionId: "61",
+            fields: [
+                "customfield_13992": .singleOption(option: DynamicFieldOption(id: "24917", label: "Acme"), isNumericID: false),
+                "resolution": .singleOption(option: DynamicFieldOption(id: "10400", label: "Done"), isNumericID: false),
+                "fixVersions": .multiOption(options: [DynamicFieldOption(id: "45416", label: "Release-2.0")]),
+                "customfield_13090": .singleOption(option: DynamicFieldOption(id: "64", label: "Enhancement"), isNumericID: true)
+            ],
+            comment: "Verified in staging"
+        )
+
+        let body = try #require(box.transitionPostBody)
+        #expect((body["transition"] as? [String: Any])?["id"] as? String == "61")
+        let fields = try #require(body["fields"] as? [String: Any])
+        #expect((fields["customfield_13992"] as? [String: String])?["id"] == "24917")
+        #expect((fields["resolution"] as? [String: String])?["id"] == "10400")
+        #expect((fields["fixVersions"] as? [[String: String]])?.first?["id"] == "45416")
+        #expect(fields["customfield_13090"] as? Int == 64)
+        let update = try #require(body["update"] as? [String: Any])
+        let commentOps = try #require(update["comment"] as? [[String: Any]])
+        #expect(commentOps.count == 1)
+    }
 }

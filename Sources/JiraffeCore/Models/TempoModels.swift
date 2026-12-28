@@ -393,6 +393,73 @@ public enum TempoDurationFormatter {
         return String(format: "%02d:%02d", hours, minutes)
     }
 
+    /// Formats wall-clock seconds since midnight as `HH:mm:00` for Tempo REST API v4.
+    public static func formatClockForAPI(secondsFromMidnight: Int) -> String {
+        let clamped = max(0, min(86_340, secondsFromMidnight))
+        let totalMinutes = clamped / 60
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        return String(format: "%02d:%02d:00", hours, minutes)
+    }
+
+    /// Parses user-entered duration strings (`"1h 30m"`, `"1.5h"`, `"45m"`, `"1:30"`, `"2h"`, `"90"`)
+    /// into positive seconds, returning `nil` if empty or invalid.
+    public static func parseDurationSeconds(_ input: String) -> Int? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+
+        // Support `H:MM` notation (e.g. "1:30")
+        if trimmed.contains(":") {
+            let parts = trimmed.split(separator: ":")
+            guard parts.count == 2,
+                  let h = Int(parts[0].trimmingCharacters(in: .whitespaces)),
+                  let m = Int(parts[1].trimmingCharacters(in: .whitespaces)),
+                  h >= 0, m >= 0, m < 60
+            else { return nil }
+            let total = h * 3600 + m * 60
+            return total > 0 ? total : nil
+        }
+
+        // Plain decimal number treated as hours (e.g. "1.5" -> 1h 30m, "2" -> 2h)
+        if let plainHours = Double(trimmed.replacingOccurrences(of: ",", with: ".")) {
+            let secs = Int((plainHours * 3600.0).rounded())
+            return secs > 0 ? secs : nil
+        }
+
+        // Tokenized form like "1h 30m", "1.5h", "45m", "2h15m"
+        let pattern = #"(\d+(?:[.,]\d+)?)\s*([hm])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let matches = regex.matches(in: trimmed, range: nsRange)
+        guard !matches.isEmpty else { return nil }
+
+        // Verify no stray non-whitespace characters outside matched tokens
+        var coveredLength = 0
+        var totalSeconds = 0.0
+        for match in matches {
+            coveredLength += match.range.length
+            guard let numRange = Range(match.range(at: 1), in: trimmed),
+                  let unitRange = Range(match.range(at: 2), in: trimmed),
+                  let value = Double(trimmed[numRange].replacingOccurrences(of: ",", with: "."))
+            else { return nil }
+            let unit = trimmed[unitRange]
+            if unit == "h" {
+                totalSeconds += value * 3600.0
+            } else if unit == "m" {
+                totalSeconds += value * 60.0
+            }
+        }
+        let nonWhitespaceCount = trimmed.filter { !$0.isWhitespace }.count
+        let matchedNonWhitespace = matches.reduce(0) { acc, m in
+            guard let r = Range(m.range, in: trimmed) else { return acc }
+            return acc + trimmed[r].filter { !$0.isWhitespace }.count
+        }
+        guard matchedNonWhitespace == nonWhitespaceCount, coveredLength > 0 else { return nil }
+
+        let rounded = Int(totalSeconds.rounded())
+        return rounded > 0 ? rounded : nil
+    }
+
     /// Parses Tempo `HH:MM:SS` or `HH:MM` wall-clock strings into seconds from midnight.
     public static func parseStartTimeSeconds(_ value: String?) -> Int {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {

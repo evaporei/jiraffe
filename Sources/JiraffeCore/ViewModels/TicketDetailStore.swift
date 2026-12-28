@@ -237,7 +237,9 @@ public final class TicketDetailStore {
     @discardableResult
     public func updateStatus(
         key: String,
-        transition: JiraTransition
+        transition: JiraTransition,
+        fields: [String: DynamicFieldUpdatePayload] = [:],
+        comment: String? = nil
     ) async -> Bool {
         await performOptimisticDetailUpdate(
             key: key,
@@ -245,9 +247,27 @@ public final class TicketDetailStore {
             transformPreview: { $0.updating(status: transition.toStatus) },
             transformDetail: { $0.updating(status: transition.toStatus, updated: Date()) },
             remoteUpdate: { client in
-                try await client.transitionIssue(key: key, transitionId: transition.id)
+                try await client.transitionIssue(
+                    key: key,
+                    transitionId: transition.id,
+                    fields: fields,
+                    comment: comment
+                )
             }
         )
+    }
+
+    /// Applies the new status immediately after a prompted transition succeeds and refreshes
+    /// the cached ticket detail (if open/cached) so newly set fields & comments appear right away.
+    public func syncAfterTransitionPrompt(
+        key: String,
+        status: TicketStatus,
+        estimationFieldId: String?
+    ) async {
+        applyInlineBoardEdit(key: key, status: status)
+        if entries[key]?.detail != nil {
+            await refresh(key: key, estimationFieldId: estimationFieldId)
+        }
     }
 
     @discardableResult

@@ -33,6 +33,7 @@ struct TicketDetailView: View {
     @State private var dropTargetFieldID: String?
     @State private var showStatusPopover = false
     @State private var isStatusHovered = false
+    @State private var pendingTransitionPrompt: PendingTransitionPrompt?
     @State private var activeEditorFieldID: String?
     @State private var newCommentText = ""
     @FocusState private var isCommentEditorFocused: Bool
@@ -284,6 +285,35 @@ struct TicketDetailView: View {
             if let loaded = detailStore.entry(for: ticketKey).detail {
                 onDetailLoaded(loaded)
             }
+        }
+        .sheet(item: $pendingTransitionPrompt) { prompt in
+            TransitionScreenSheet(
+                prompt: prompt,
+                availableSprints: boardViewModel.availableSprints,
+                boardAssignees: boardViewModel.availableAssignees.map(\.assignee),
+                fetchPrefill: { key, fields in
+                    await boardViewModel.fetchTransitionPrefill(for: key, fields: fields)
+                },
+                searchAssignableUsers: { query in
+                    try await boardViewModel.searchAssignableUsers(query: query)
+                },
+                onSubmit: { fields, comment in
+                    try await boardViewModel.submitTransitionPrompt(
+                        ticketKey: prompt.ticketKey,
+                        transition: prompt.transition,
+                        fields: fields,
+                        comment: comment
+                    )
+                    await detailStore.syncAfterTransitionPrompt(
+                        key: prompt.ticketKey,
+                        status: prompt.transition.toStatus,
+                        estimationFieldId: estimationFieldId
+                    )
+                    if let loaded = detailStore.entry(for: ticketKey).detail {
+                        onDetailLoaded(loaded)
+                    }
+                }
+            )
         }
     }
 
@@ -1125,12 +1155,21 @@ struct TicketDetailView: View {
                                     try await boardViewModel.fetchTransitions(for: ticketKey)
                                 },
                                 onSelect: { transition in
-                                    Task {
-                                        if await detailStore.updateStatus(key: ticketKey, transition: transition) {
-                                            boardViewModel.applyExternalTicketEdit(
-                                                key: ticketKey,
-                                                status: transition.toStatus
-                                            )
+                                    if transition.requiresPrompt {
+                                        pendingTransitionPrompt = PendingTransitionPrompt(
+                                            ticketKey: ticketKey,
+                                            ticketSummary: summary,
+                                            currentStatus: status,
+                                            transition: transition
+                                        )
+                                    } else {
+                                        Task {
+                                            if await detailStore.updateStatus(key: ticketKey, transition: transition) {
+                                                boardViewModel.applyExternalTicketEdit(
+                                                    key: ticketKey,
+                                                    status: transition.toStatus
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1653,7 +1692,7 @@ struct TicketDetailView: View {
                 }
             )
 
-        case .readOnly:
+        case .richText, .readOnly:
             EmptyView()
         }
     }

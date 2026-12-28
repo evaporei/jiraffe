@@ -179,15 +179,67 @@ public struct Ticket: Sendable, Equatable, Identifiable, Codable {
     }
 }
 
+public struct JiraTransitionField: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let isRequired: Bool
+    public let isSprintField: Bool
+    public let isRichTextField: Bool
+    public let editKind: DynamicFieldEditKind
+    public let allowedOptions: [DynamicFieldOption]
+    public let defaultOptionIDs: [String]
+    public let defaultChildOptionID: String?
+    public let defaultText: String?
+
+    public init(
+        id: String,
+        name: String,
+        isRequired: Bool = false,
+        isSprintField: Bool = false,
+        isRichTextField: Bool = false,
+        editKind: DynamicFieldEditKind = .readOnly,
+        allowedOptions: [DynamicFieldOption] = [],
+        defaultOptionIDs: [String] = [],
+        defaultChildOptionID: String? = nil,
+        defaultText: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.isRequired = isRequired
+        self.isSprintField = isSprintField
+        self.isRichTextField = isRichTextField
+        self.editKind = editKind
+        self.allowedOptions = allowedOptions
+        self.defaultOptionIDs = defaultOptionIDs
+        self.defaultChildOptionID = defaultChildOptionID
+        self.defaultText = defaultText
+    }
+}
+
 public struct JiraTransition: Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let toStatus: TicketStatus
+    public let hasScreen: Bool
+    public let fields: [JiraTransitionField]
 
-    public init(id: String, name: String, toStatus: TicketStatus) {
+    public init(
+        id: String,
+        name: String,
+        toStatus: TicketStatus,
+        hasScreen: Bool = false,
+        fields: [JiraTransitionField] = []
+    ) {
         self.id = id
         self.name = name
         self.toStatus = toStatus
+        self.hasScreen = hasScreen
+        self.fields = fields
+    }
+
+    /// True when Jira expects a transition modal (either `hasScreen` with fields or any required field).
+    public var requiresPrompt: Bool {
+        (hasScreen && !fields.isEmpty) || fields.contains(where: \.isRequired)
     }
 }
 

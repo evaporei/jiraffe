@@ -128,14 +128,107 @@ public struct TempoClient: Sendable {
         return byDate
     }
 
+    public func createWorklog(
+        authorAccountId: String,
+        issueId: Int,
+        startDate: String,
+        startTimeSeconds: Int,
+        timeSpentSeconds: Int,
+        description: String? = nil
+    ) async throws -> TempoWorklog {
+        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TempoClientError.missingToken
+        }
+
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        components?.path = "/4/worklogs"
+        guard let url = components?.url else {
+            throw TempoClientError.networkError("Failed to construct Tempo worklog URL.")
+        }
+
+        struct CreateWorklogPayload: Encodable {
+            let authorAccountId: String
+            let issueId: Int
+            let startDate: String
+            let startTime: String
+            let timeSpentSeconds: Int
+            let billableSeconds: Int
+            let description: String?
+        }
+
+        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = CreateWorklogPayload(
+            authorAccountId: authorAccountId,
+            issueId: issueId,
+            startDate: startDate,
+            startTime: TempoDurationFormatter.formatClockForAPI(secondsFromMidnight: startTimeSeconds),
+            timeSpentSeconds: max(60, timeSpentSeconds),
+            billableSeconds: max(60, timeSpentSeconds),
+            description: (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
+        )
+
+        let body = try JSONEncoder().encode(payload)
+        let created: TempoWorklogsPageDTO.WorklogDTO = try await send(
+            method: "POST",
+            url: url,
+            body: body
+        )
+
+        return TempoWorklog(
+            id: created.tempoWorklogId,
+            issueId: created.issue.id,
+            issue: nil,
+            startDate: created.startDate,
+            startTimeSeconds: TempoDurationFormatter.parseStartTimeSeconds(created.startTime),
+            timeSpentSeconds: created.timeSpentSeconds,
+            billableSeconds: created.billableSeconds,
+            description: created.description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        )
+    }
+
+    public func deleteWorklog(id: Int) async throws {
+        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TempoClientError.missingToken
+        }
+
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        components?.path = "/4/worklogs/\(id)"
+        guard let url = components?.url else {
+            throw TempoClientError.networkError("Failed to construct Tempo worklog URL.")
+        }
+
+        try await sendEmpty(method: "DELETE", url: url)
+    }
+
     // MARK: - HTTP Helpers
 
     private func get<T: Decodable>(url: URL) async throws -> T {
+        try await send(method: "GET", url: url, body: nil)
+    }
+
+    private func send<T: Decodable>(method: String, url: URL, body: Data?) async throws -> T {
+        let data = try await sendRaw(method: method, url: url, body: body)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw TempoClientError.decodingError(error.localizedDescription)
+        }
+    }
+
+    private func sendEmpty(method: String, url: URL) async throws {
+        _ = try await sendRaw(method: method, url: url, body: nil)
+    }
+
+    private func sendRaw(method: String, url: URL, body: Data?) async throws -> Data {
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        request.httpMethod = method
         request.timeoutInterval = 30
         request.setValue("Bearer \(apiToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
 
         let (data, http): (Data, HTTPURLResponse)
         do {
@@ -155,11 +248,7 @@ public struct TempoClient: Sendable {
             throw TempoClientError.httpError(statusCode: http.statusCode, message: bodySnippet)
         }
 
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            throw TempoClientError.decodingError(error.localizedDescription)
-        }
+        return data
     }
 }
 

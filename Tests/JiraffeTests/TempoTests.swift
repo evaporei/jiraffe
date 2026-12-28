@@ -19,6 +19,16 @@ struct TempoTests {
 
         #expect(TempoDurationFormatter.formatClock(secondsFromMidnight: 10 * 3600) == "10:00")
         #expect(TempoDurationFormatter.formatClock(secondsFromMidnight: 12 * 3600 + 15 * 60) == "12:15")
+        #expect(TempoDurationFormatter.formatClockForAPI(secondsFromMidnight: 9 * 3600 + 45 * 60) == "09:45:00")
+
+        #expect(TempoDurationFormatter.parseDurationSeconds("1h") == 3600)
+        #expect(TempoDurationFormatter.parseDurationSeconds("1h 30m") == 5400)
+        #expect(TempoDurationFormatter.parseDurationSeconds("45m") == 2700)
+        #expect(TempoDurationFormatter.parseDurationSeconds("1.5h") == 5400)
+        #expect(TempoDurationFormatter.parseDurationSeconds("2") == 7200)
+        #expect(TempoDurationFormatter.parseDurationSeconds("1:15") == 4500)
+        #expect(TempoDurationFormatter.parseDurationSeconds("invalid") == nil)
+        #expect(TempoDurationFormatter.parseDurationSeconds("0h") == nil)
     }
 
     @Test("Computes Monday-start ISO weeks, range labels, and side-by-side overlap columns")
@@ -455,6 +465,128 @@ struct TempoTests {
         let reloaded = TempoViewModel(initialDate: t1, persistenceStore: persistence)
         #expect(reloaded.displayDays[0].suggestions.count == 1)
         #expect(reloaded.displayDays[0].suggestions[0].displayKey == "DEMO-77")
+    }
+
+    @Test("TempoClient creates and deletes worklogs with exact Tempo v4 payloads and TempoViewModel updates state")
+    @MainActor
+    func logsAndDeletesWorklogs() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tempo-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let envURL = tempDir.appendingPathComponent(".env")
+        try """
+        JIRA_BASE_URL=https://demo.atlassian.net
+        JIRA_EMAIL=dev@example.com
+        JIRA_BOARD_ID=42
+        ATTLASIAN_API_KEY=jira-key
+        TEMPO_API_TOKEN=tempo-key
+        """.write(to: envURL, atomically: true, encoding: .utf8)
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: envURL,
+            keychain: InMemoryTempoKeychain(),
+            tempoKeychain: InMemoryTempoKeychain(),
+            defaultsSuiteName: "com.jiraffe.tests.tempo-log.\(UUID().uuidString)"
+        )
+
+        final class FlagBox: @unchecked Sendable {
+            var didPost = false
+            var didDelete = false
+        }
+        let flags = FlagBox()
+
+        let transport = MockTempoTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/myself" {
+                return (#"{"accountId": "712020:acc-9", "displayName": "Grace Hopper"}"#, 200)
+            }
+            if url.path == "/4/worklogs/user/712020:acc-9" {
+                return (#"{"metadata": {}, "results": []}"#, 200)
+            }
+            if url.path == "/4/user-schedule/712020:acc-9" {
+                return (#"{"results": [{"date": "2026-12-28", "requiredSeconds": 28800, "type": "WORKING_DAY"}]}"#, 200)
+            }
+            if url.path == "/rest/api/3/search/jql" {
+                return (#"{"issues": []}"#, 200)
+            }
+            if url.path == "/4/worklogs", request.httpMethod == "POST" {
+                flags.didPost = true
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer tempo-key")
+                let bodyData = try #require(request.httpBody)
+                let json = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+                #expect(json["authorAccountId"] as? String == "712020:acc-9")
+                #expect(json["issueId"] as? Int == 10410)
+                #expect(json["startDate"] as? String == "2026-12-28")
+                #expect(json["startTime"] as? String == "10:15:00")
+                #expect(json["timeSpentSeconds"] as? Int == 5400)
+                #expect(json["billableSeconds"] as? Int == 5400)
+                #expect(json["description"] as? String == "Debugging retry loop")
+                return (
+                    """
+                    {
+                      "tempoWorklogId": 88801,
+                      "issue": { "id": 10410 },
+                      "timeSpentSeconds": 5400,
+                      "billableSeconds": 5400,
+                      "startDate": "2026-12-28",
+                      "startTime": "10:15:00",
+                      "description": "Debugging retry loop"
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/worklogs/88801", request.httpMethod == "DELETE" {
+                flags.didDelete = true
+                return ("", 204)
+            }
+            return ("{}", 404)
+        }
+
+        let calendar = TempoWeekMath.isoCalendar
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 10, minute: 20)))
+
+        let vm = TempoViewModel(
+            initialDate: monday,
+            credentialProvider: provider,
+            persistenceStore: .disabled,
+            transport: transport
+        )
+        vm.recordTicketActivity(
+            key: "DEMO-410",
+            issueId: 10410,
+            summary: "Fix retry loop",
+            issueTypeName: "Bug",
+            kind: .viewed,
+            at: monday
+        )
+        await vm.refresh()
+        #expect(vm.displayDays[0].suggestions.count == 1)
+
+        let issue = TempoIssueSummary(id: 10410, key: "DEMO-410", summary: "Fix retry loop", issueTypeName: "Bug")
+        let created = try await vm.logWorklog(
+            issue: issue,
+            date: monday,
+            startTimeSeconds: 10 * 3600 + 15 * 60,
+            timeSpentSeconds: 5400,
+            description: "Debugging retry loop"
+        )
+
+        #expect(flags.didPost)
+        #expect(created.id == 88801)
+        #expect(vm.totalLoggedSeconds == 5400)
+        #expect(vm.displayDays[0].worklogs.count == 1)
+        // Matching suggestion on DEMO-410 at 10:15 should now be suppressed
+        #expect(vm.displayDays[0].suggestions.isEmpty)
+
+        try await vm.deleteWorklog(created)
+        #expect(flags.didDelete)
+        #expect(vm.totalLoggedSeconds == 0)
+        #expect(vm.displayDays[0].worklogs.isEmpty)
+        // Suggestion reappears once the worklog is deleted
+        #expect(vm.displayDays[0].suggestions.count == 1)
     }
 }
 

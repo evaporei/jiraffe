@@ -193,6 +193,7 @@ public enum DynamicFieldEditKind: Sendable, Equatable, Codable {
     case user
     case number
     case text
+    case richText
     case readOnly
 }
 
@@ -205,6 +206,7 @@ public enum DynamicFieldUpdatePayload: Sendable, Equatable {
     case user(Assignee?)
     case number(Double?)
     case text(String?)
+    case richText(String?)
 
     public var displayValue: DynamicFieldValue? {
         switch self {
@@ -227,11 +229,32 @@ public enum DynamicFieldUpdatePayload: Sendable, Equatable {
             return assignee.map { .user($0) }
         case .number(let num):
             return num.map { .text(StoryPointsFormatter.format($0)) }
-        case .text(let str):
+        case .text(let str), .richText(let str):
             guard let trimmed = str?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
                 return nil
             }
             return .text(trimmed)
+        }
+    }
+
+    public var isEmptyValue: Bool {
+        switch self {
+        case .singleOption(let option, _):
+            return option == nil
+        case .multiOption(let options):
+            return options.isEmpty
+        case .cascadingOption(let parent, _):
+            return parent == nil
+        case .date(let iso):
+            return iso?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        case .sprint(let sprint):
+            return sprint == nil
+        case .user(let assignee):
+            return assignee?.accountId?.isEmpty ?? true
+        case .number(let num):
+            return num == nil
+        case .text(let str), .richText(let str):
+            return str?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
         }
     }
 
@@ -245,7 +268,7 @@ public enum DynamicFieldUpdatePayload: Sendable, Equatable {
             return parent.map { [$0.id] } ?? []
         case .sprint(let sprint):
             return sprint.map { [String($0.id)] } ?? []
-        case .date, .user, .number, .text:
+        case .date, .user, .number, .text, .richText:
             return []
         }
     }

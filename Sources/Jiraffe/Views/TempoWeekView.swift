@@ -11,6 +11,8 @@ struct TempoWeekView: View {
 
     @Environment(ZoomController.self) private var zoomController
     @State private var selectedEntryID: String?
+    @State private var logTimeDraft: TempoLogTimeDraft?
+    @State private var actionErrorMessage: String?
     @State private var hasAutoScrolled = false
 
     private var metrics: ZoomMetrics {
@@ -42,7 +44,7 @@ struct TempoWeekView: View {
             if viewModel.isMissingTempoToken {
                 missingTokenBanner
                 Divider()
-            } else if let error = viewModel.errorMessage {
+            } else if let error = actionErrorMessage ?? viewModel.errorMessage {
                 errorBanner(error)
                 Divider()
             }
@@ -88,6 +90,16 @@ struct TempoWeekView: View {
         }
         .task {
             await viewModel.loadIfNeeded(knownTickets: knownTickets)
+        }
+        .sheet(item: $logTimeDraft) { draft in
+            TempoLogTimeSheet(
+                draft: draft,
+                viewModel: viewModel,
+                knownTickets: knownTickets,
+                onLogged: { _ in
+                    actionErrorMessage = nil
+                }
+            )
         }
     }
 
@@ -159,6 +171,26 @@ struct TempoWeekView: View {
                 .disabled(viewModel.isViewingCurrentWeek && viewModel.snapshot != nil)
 
                 suggestionsToggleButton
+
+                Button {
+                    openLogTimeForDay(
+                        viewModel.displayDays.first(where: { $0.dateKey == todayKey })
+                            ?? viewModel.displayDays.first
+                    )
+                } label: {
+                    HStack(spacing: metrics.pt(4)) {
+                        Image(systemName: "plus")
+                            .font(metrics.font(10.5, weight: .semibold))
+                        Text("Log Time")
+                            .font(metrics.font(11.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, metrics.pt(9))
+                    .padding(.vertical, metrics.pt(4))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(viewModel.isMissingTempoToken)
+                .help("Log time (or click and drag on any day column)")
             }
 
             Spacer(minLength: metrics.pt(8))
@@ -352,6 +384,20 @@ struct TempoWeekView: View {
                             .foregroundStyle(day.loggedSeconds > 0 ? .primary : .secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+
+                        Button {
+                            openLogTimeForDay(day)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(metrics.font(9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: metrics.pt(16), height: metrics.pt(16))
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isMissingTempoToken)
+                        .help("Log time on \(weekdayShort(day.date)) \(dayNumber(day.date))")
                     }
                     .padding(.horizontal, metrics.pt(6))
                     .padding(.vertical, metrics.pt(8))
@@ -457,11 +503,33 @@ struct TempoWeekView: View {
                                 day: day,
                                 isToday: day.dateKey == todayKey,
                                 showSuggestions: viewModel.showSuggestions,
+                                canLogTime: !viewModel.isMissingTempoToken,
                                 hourHeight: hourHeight,
                                 totalHeight: totalHeight,
                                 baseURL: baseURL,
                                 selectedEntryID: $selectedEntryID,
-                                onOpenTicket: onOpenTicket
+                                onOpenTicket: onOpenTicket,
+                                onSelectTimeRange: { startSeconds, durationSeconds in
+                                    selectedEntryID = nil
+                                    logTimeDraft = TempoLogTimeDraft(
+                                        date: day.date,
+                                        startTimeSeconds: startSeconds,
+                                        durationSeconds: durationSeconds
+                                    )
+                                },
+                                onLogSuggestion: { suggestion in
+                                    selectedEntryID = nil
+                                    logTimeDraft = TempoLogTimeDraft(
+                                        date: day.date,
+                                        startTimeSeconds: suggestion.startTimeSeconds,
+                                        durationSeconds: suggestion.durationSeconds,
+                                        preselectedIssue: suggestion.issue,
+                                        initialDescription: suggestion.reasonSummary
+                                    )
+                                },
+                                onDeleteWorklog: { worklog in
+                                    deleteWorklog(worklog)
+                                }
                             )
                             .frame(maxWidth: .infinity)
                         }
@@ -500,6 +568,33 @@ struct TempoWeekView: View {
         }
     }
 
+    private func openLogTimeForDay(_ day: TempoDayColumn?) {
+        let targetDate = day?.date ?? Date()
+        let nextStart: Int
+        if let lastEnd = day?.worklogs.map(\.endTimeSeconds).max(), lastEnd < 23 * 3600 {
+            nextStart = (lastEnd / 900) * 900
+        } else {
+            nextStart = 9 * 3600
+        }
+        selectedEntryID = nil
+        logTimeDraft = TempoLogTimeDraft(
+            date: targetDate,
+            startTimeSeconds: nextStart,
+            durationSeconds: 3600
+        )
+    }
+
+    private func deleteWorklog(_ worklog: TempoWorklog) {
+        Task {
+            do {
+                try await viewModel.deleteWorklog(worklog)
+                actionErrorMessage = nil
+            } catch {
+                actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func weekdayShort(_ date: Date) -> String {
         Self.weekdayFormatter.string(from: date)
     }
@@ -529,13 +624,19 @@ private struct TempoDayGridColumn: View {
     let day: TempoDayColumn
     let isToday: Bool
     let showSuggestions: Bool
+    let canLogTime: Bool
     let hourHeight: CGFloat
     let totalHeight: CGFloat
     let baseURL: URL
     @Binding var selectedEntryID: String?
     let onOpenTicket: (TempoIssueSummary) -> Void
+    let onSelectTimeRange: (Int, Int) -> Void
+    let onLogSuggestion: (TempoSuggestion) -> Void
+    let onDeleteWorklog: (TempoWorklog) -> Void
 
     @Environment(ZoomController.self) private var zoomController
+    @State private var hoveredQuarterSeconds: Int?
+    @State private var dragRangeSeconds: (start: Int, end: Int)?
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -547,6 +648,18 @@ private struct TempoDayGridColumn: View {
             entries.append(contentsOf: day.suggestions.map { .suggestion($0) })
         }
         return TempoWeekMath.layoutEntries(entries)
+    }
+
+    private func floorQuarterHourSeconds(for y: CGFloat) -> Int {
+        let raw = Int((y / hourHeight) * 3600.0)
+        let floored = (max(0, raw) / 900) * 900
+        return max(0, min(85_500, floored))
+    }
+
+    private func ceilQuarterHourSeconds(for y: CGFloat) -> Int {
+        let raw = Int((y / hourHeight) * 3600.0)
+        let ceiled = ((max(0, raw) + 899) / 900) * 900
+        return max(900, min(86_400, ceiled))
     }
 
     var body: some View {
@@ -598,6 +711,63 @@ private struct TempoDayGridColumn: View {
                 }
                 .allowsHitTesting(false)
 
+                // Empty-space click/drag time-range selector (sits behind cards so cards still capture clicks)
+                if canLogTime {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                hoveredQuarterSeconds = floorQuarterHourSeconds(for: location.y)
+                            case .ended:
+                                hoveredQuarterSeconds = nil
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                .onChanged { value in
+                                    let dy = abs(value.location.y - value.startLocation.y)
+                                    if dy < 5 {
+                                        let start = floorQuarterHourSeconds(for: value.startLocation.y)
+                                        let end = min(86_400, start + 3600)
+                                        dragRangeSeconds = (start, max(start + 900, end))
+                                    } else {
+                                        let minY = min(value.startLocation.y, value.location.y)
+                                        let maxY = max(value.startLocation.y, value.location.y)
+                                        let start = floorQuarterHourSeconds(for: minY)
+                                        let end = max(start + 900, ceilQuarterHourSeconds(for: maxY))
+                                        dragRangeSeconds = (start, min(86_400, end))
+                                    }
+                                }
+                                .onEnded { value in
+                                    let dy = abs(value.location.y - value.startLocation.y)
+                                    let start: Int
+                                    let end: Int
+                                    if dy < 5 {
+                                        start = floorQuarterHourSeconds(for: value.startLocation.y)
+                                        end = min(86_400, start + 3600)
+                                    } else {
+                                        let minY = min(value.startLocation.y, value.location.y)
+                                        let maxY = max(value.startLocation.y, value.location.y)
+                                        start = floorQuarterHourSeconds(for: minY)
+                                        end = max(start + 900, ceilQuarterHourSeconds(for: maxY))
+                                    }
+                                    dragRangeSeconds = nil
+                                    onSelectTimeRange(start, max(900, min(86_400, end) - start))
+                                }
+                        )
+                }
+
+                // Subtle Tempo-style "HH:mm +" hover indicator on empty grid space
+                if canLogTime, dragRangeSeconds == nil, let hovered = hoveredQuarterSeconds {
+                    hoverTimeIndicator(seconds: hovered, width: geo.size.width)
+                }
+
+                // Live blue drag-selection overlay
+                if let selection = dragRangeSeconds {
+                    dragSelectionOverlay(start: selection.start, end: selection.end, width: geo.size.width)
+                }
+
                 // Current-time indicator line on today's column
                 if isToday {
                     currentTimeLine(width: geo.size.width)
@@ -633,15 +803,18 @@ private struct TempoDayGridColumn: View {
                                 cardHeight: cardHeight,
                                 baseURL: baseURL,
                                 isPopoverPresented: popoverBinding,
-                                onOpenTicket: onOpenTicket
+                                onOpenTicket: onOpenTicket,
+                                onDelete: { onDeleteWorklog(worklog) }
                             )
                         case .suggestion(let suggestion):
                             TempoSuggestionCardView(
                                 suggestion: suggestion,
                                 cardHeight: cardHeight,
                                 baseURL: baseURL,
+                                canLogTime: canLogTime,
                                 isPopoverPresented: popoverBinding,
-                                onOpenTicket: onOpenTicket
+                                onOpenTicket: onOpenTicket,
+                                onLogTime: { onLogSuggestion(suggestion) }
                             )
                         }
                     }
@@ -656,6 +829,76 @@ private struct TempoDayGridColumn: View {
             }
         }
         .frame(height: totalHeight)
+    }
+
+    private func hoverTimeIndicator(seconds: Int, width: CGFloat) -> some View {
+        let y = CGFloat(seconds) / 3600.0 * hourHeight
+        return ZStack {
+            Rectangle()
+                .fill(Color.accentColor.opacity(0.45))
+                .frame(width: max(0, width - 2), height: 1)
+
+            HStack(spacing: 3) {
+                Text(TempoDurationFormatter.formatClock(secondsFromMidnight: seconds))
+                    .font(metrics.font(9.5, weight: .semibold).monospacedDigit())
+                Image(systemName: "plus")
+                    .font(metrics.font(8.5, weight: .bold))
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(
+                Color(nsColor: .windowBackgroundColor).opacity(0.95),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.4), lineWidth: 0.75)
+            )
+        }
+        .frame(width: width, height: 16)
+        .offset(y: y - 8)
+        .allowsHitTesting(false)
+    }
+
+    private func dragSelectionOverlay(start: Int, end: Int, width: CGFloat) -> some View {
+        let y = CGFloat(start) / 3600.0 * hourHeight
+        let duration = max(900, end - start)
+        let height = max(metrics.pt(22), CGFloat(duration) / 3600.0 * hourHeight - 2)
+        let rangeLabel = "\(TempoDurationFormatter.formatClock(secondsFromMidnight: start)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: end))"
+        let durLabel = TempoDurationFormatter.format(seconds: duration)
+
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(rangeLabel)
+                    .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(durLabel)
+                    .font(metrics.font(10.5, weight: .bold).monospacedDigit())
+                    .fixedSize()
+            }
+            .foregroundStyle(Color.white)
+            if height >= metrics.pt(42) {
+                Text("Release to log time")
+                    .font(metrics.font(10))
+                    .foregroundStyle(Color.white.opacity(0.82))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .frame(width: max(16, width - 6), height: height, alignment: .topLeading)
+        .background(
+            Color.accentColor.opacity(0.32),
+            in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+        )
+        .offset(x: 3, y: y + 1)
+        .allowsHitTesting(false)
     }
 
     private func currentTimeLine(width: CGFloat) -> some View {
@@ -685,6 +928,7 @@ private struct TempoWorklogCardView: View {
     let baseURL: URL
     @Binding var isPopoverPresented: Bool
     let onOpenTicket: (TempoIssueSummary) -> Void
+    let onDelete: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
@@ -787,6 +1031,11 @@ private struct TempoWorklogCardView: View {
                 Button("Open in Browser") {
                     NSWorkspace.shared.open(browseURL)
                 }
+            }
+            Divider()
+            Button("Delete Worklog", role: .destructive) {
+                isPopoverPresented = false
+                onDelete()
             }
         }
     }
@@ -903,9 +1152,9 @@ private struct TempoWorklogCardView: View {
                     .textSelection(.enabled)
             }
 
-            if let issue = worklog.issue {
-                Divider()
-                HStack(spacing: 8) {
+            Divider()
+            HStack(spacing: 8) {
+                if let issue = worklog.issue {
                     Button {
                         isPopoverPresented = false
                         onOpenTicket(issue)
@@ -923,6 +1172,18 @@ private struct TempoWorklogCardView: View {
                         .controlSize(.small)
                     }
                 }
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    isPopoverPresented = false
+                    onDelete()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Delete worklog")
             }
         }
         .padding(14)
@@ -942,8 +1203,10 @@ private struct TempoSuggestionCardView: View {
     let suggestion: TempoSuggestion
     let cardHeight: CGFloat
     let baseURL: URL
+    let canLogTime: Bool
     @Binding var isPopoverPresented: Bool
     let onOpenTicket: (TempoIssueSummary) -> Void
+    let onLogTime: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
@@ -1018,6 +1281,13 @@ private struct TempoSuggestionCardView: View {
             suggestionDetailPopover
         }
         .contextMenu {
+            if canLogTime {
+                Button("Log Time…") {
+                    isPopoverPresented = false
+                    onLogTime()
+                }
+                Divider()
+            }
             Button("Open \(suggestion.displayKey) in Tab") {
                 onOpenTicket(suggestion.issue)
             }
@@ -1160,13 +1430,24 @@ private struct TempoSuggestionCardView: View {
             Divider()
 
             HStack(spacing: 8) {
+                if canLogTime {
+                    Button {
+                        isPopoverPresented = false
+                        onLogTime()
+                    } label: {
+                        Label("Log Time…", systemImage: "clock.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
                 Button {
                     isPopoverPresented = false
                     onOpenTicket(suggestion.issue)
                 } label: {
                     Label("Open Ticket", systemImage: "arrow.up.right.square")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .controlSize(.small)
 
                 if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {

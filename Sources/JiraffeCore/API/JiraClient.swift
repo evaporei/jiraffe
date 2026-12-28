@@ -264,21 +264,81 @@ public struct JiraClient: Sendable {
 
     public func fetchTransitions(issueKey: String) async throws -> [JiraTransition] {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
-        let envelope: TransitionEnvelopeDTO = try await get(
-            path: "/rest/api/3/issue/\(encodedKey)/transitions"
+        let data = try await getRawData(
+            path: "/rest/api/3/issue/\(encodedKey)/transitions",
+            queryItems: [URLQueryItem(name: "expand", value: "transitions.fields")]
         )
-        return Self.deduplicateTransitions(envelope.transitions.map { $0.toDomain() })
+        let parsed = try Self.decodeTransitions(data: data)
+        return Self.deduplicateTransitions(parsed)
     }
 
-    public func transitionIssue(key: String, transitionId: String) async throws {
+    public func transitionIssue(
+        key: String,
+        transitionId: String,
+        fields: [String: DynamicFieldUpdatePayload] = [:],
+        comment: String? = nil
+    ) async throws {
         let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let payload: [String: Any] = ["transition": ["id": transitionId]]
+        var payload: [String: Any] = ["transition": ["id": transitionId]]
+
+        if !fields.isEmpty {
+            var encodedFields: [String: Any] = [:]
+            for (fieldId, value) in fields {
+                encodedFields[fieldId] = Self.jsonValue(for: value)
+            }
+            payload["fields"] = encodedFields
+        }
+
+        if let trimmedComment = comment?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedComment.isEmpty
+        {
+            payload["update"] = [
+                "comment": [
+                    ["add": ["body": ADFBuilder.documentObject(from: trimmedComment)]]
+                ]
+            ]
+        }
+
         let body = try JSONSerialization.data(withJSONObject: payload)
         _ = try await sendRawData(
             method: "POST",
             path: "/rest/api/3/issue/\(encodedKey)/transitions",
             body: body
         )
+    }
+
+    /// Fetches the ticket's current values for a transition screen's fields so the modal can pre-populate them.
+    public func fetchIssueTransitionPrefill(
+        issueKey: String,
+        fields: [JiraTransitionField],
+        availableSprints: [Sprint] = []
+    ) async throws -> [String: DynamicFieldUpdatePayload] {
+        let fieldIds = fields.map(\.id)
+        guard !fieldIds.isEmpty else { return [:] }
+
+        let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
+        let data = try await getRawData(
+            path: "/rest/api/3/issue/\(encodedKey)",
+            queryItems: [URLQueryItem(name: "fields", value: fieldIds.joined(separator: ","))]
+        )
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawFields = root["fields"] as? [String: Any]
+        else {
+            return [:]
+        }
+
+        var prefill: [String: DynamicFieldUpdatePayload] = [:]
+        for field in fields {
+            guard let rawValue = rawFields[field.id], !(rawValue is NSNull) else { continue }
+            if let mapped = Self.prefillPayload(
+                for: field,
+                rawValue: rawValue,
+                availableSprints: availableSprints
+            ) {
+                prefill[field.id] = mapped
+            }
+        }
+        return prefill
     }
 
     public func updateIssueSummary(key: String, summary: String) async throws {
@@ -504,6 +564,12 @@ public struct JiraClient: Sendable {
                 return NSNull()
             }
             return trimmed
+
+        case .richText(let str):
+            guard let trimmed = str?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return NSNull()
+            }
+            return ADFBuilder.documentObject(from: trimmed)
         }
     }
 
@@ -1276,7 +1342,8 @@ public struct JiraClient: Sendable {
         isRichTextField: Bool,
         operations: [String],
         allowedRaw: [Any],
-        allowedOptions: [DynamicFieldOption]
+        allowedOptions: [DynamicFieldOption],
+        allowRichText: Bool = false
     ) -> DynamicFieldEditKind {
         guard operations.isEmpty || operations.contains("set") || operations.contains("add") else {
             return .readOnly
@@ -1284,8 +1351,11 @@ public struct JiraClient: Sendable {
         if schemaCustom.hasSuffix("gh-sprint") {
             return .sprint
         }
-        if isRichTextField || schemaType == "timetracking" {
+        if schemaType == "timetracking" {
             return .readOnly
+        }
+        if isRichTextField {
+            return allowRichText ? .richText : .readOnly
         }
         switch schemaType {
         case "date":
@@ -1296,7 +1366,7 @@ public struct JiraClient: Sendable {
             return .number
         case "option-with-child":
             return allowedOptions.isEmpty ? .readOnly : .cascadingOption
-        case "option", "option2":
+        case "option", "option2", "resolution", "priority", "securitylevel":
             guard !allowedOptions.isEmpty else { return .readOnly }
             let isNumeric = schemaType == "option2" || Self.firstOptionHasNumericID(allowedRaw)
             return .singleOption(isNumericID: isNumeric)
@@ -1309,6 +1379,188 @@ public struct JiraClient: Sendable {
             return .text
         default:
             return .readOnly
+        }
+    }
+
+    static func decodeTransitions(data: Data) throws -> [JiraTransition] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawTransitions = root["transitions"] as? [[String: Any]]
+        else {
+            throw JiraClientError.decodingError("Expected transitions array.")
+        }
+
+        return rawTransitions.compactMap { item in
+            guard let id = item["id"] as? String,
+                  let name = item["name"] as? String,
+                  let toDict = item["to"] as? [String: Any],
+                  let toName = toDict["name"] as? String
+            else {
+                return nil
+            }
+
+            let categoryKey = (toDict["statusCategory"] as? [String: Any])?["key"] as? String
+            let toStatus = TicketStatus(
+                name: toName,
+                category: StatusCategory(jiraKey: categoryKey)
+            )
+            let hasScreen = (item["hasScreen"] as? Bool) ?? false
+
+            var parsedFields: [JiraTransitionField] = []
+            if let fieldsMap = item["fields"] as? [String: Any] {
+                for (fieldId, rawMeta) in fieldsMap {
+                    guard let meta = rawMeta as? [String: Any] else { continue }
+                    let displayName = (meta["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? fieldId
+                    let isRequired = (meta["required"] as? Bool) ?? false
+                    let schema = (meta["schema"] as? [String: Any]) ?? [:]
+                    let schemaType = (schema["type"] as? String) ?? ""
+                    let schemaItems = (schema["items"] as? String) ?? ""
+                    let schemaCustom = (schema["custom"] as? String) ?? ""
+                    let operations = (meta["operations"] as? [String]) ?? []
+                    let allowedRaw = (meta["allowedValues"] as? [Any]) ?? []
+                    let allowedOptions = parseAllowedOptions(from: allowedRaw)
+                    let isSprintField = schemaCustom.hasSuffix("gh-sprint")
+                    let isRichTextField = schemaCustom.hasSuffix("textarea")
+                    let editKind = resolveEditKind(
+                        schemaType: schemaType,
+                        schemaItems: schemaItems,
+                        schemaCustom: schemaCustom,
+                        isRichTextField: isRichTextField,
+                        operations: operations,
+                        allowedRaw: allowedRaw,
+                        allowedOptions: allowedOptions,
+                        allowRichText: true
+                    )
+
+                    let defaultVal = meta["defaultValue"]
+                    let (defaultIDs, defaultChildID) = extractSelectedOptionIDs(
+                        rawValue: defaultVal,
+                        isSprintField: isSprintField
+                    )
+                    let defaultText: String? = (defaultVal as? String)
+                        ?? (defaultVal as? NSNumber).map(\.stringValue)
+
+                    parsedFields.append(
+                        JiraTransitionField(
+                            id: fieldId,
+                            name: displayName,
+                            isRequired: isRequired,
+                            isSprintField: isSprintField,
+                            isRichTextField: isRichTextField,
+                            editKind: editKind,
+                            allowedOptions: allowedOptions,
+                            defaultOptionIDs: defaultIDs,
+                            defaultChildOptionID: defaultChildID,
+                            defaultText: defaultText
+                        )
+                    )
+                }
+            }
+
+            parsedFields.sort { lhs, rhs in
+                if lhs.isRequired != rhs.isRequired {
+                    return lhs.isRequired && !rhs.isRequired
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+
+            return JiraTransition(
+                id: id,
+                name: name,
+                toStatus: toStatus,
+                hasScreen: hasScreen,
+                fields: parsedFields
+            )
+        }
+    }
+
+    private static func prefillPayload(
+        for field: JiraTransitionField,
+        rawValue: Any,
+        availableSprints: [Sprint]
+    ) -> DynamicFieldUpdatePayload? {
+        switch field.editKind {
+        case .singleOption(let isNumericID):
+            let (ids, _) = extractSelectedOptionIDs(rawValue: rawValue, isSprintField: false)
+            guard let firstID = ids.first else { return nil }
+            let match = field.allowedOptions.first(where: { $0.id == firstID })
+            return match.map { .singleOption(option: $0, isNumericID: isNumericID) }
+
+        case .multiOption:
+            let (ids, _) = extractSelectedOptionIDs(rawValue: rawValue, isSprintField: false)
+            let idSet = Set(ids)
+            let matches = field.allowedOptions.filter { idSet.contains($0.id) }
+            return matches.isEmpty ? nil : .multiOption(options: matches)
+
+        case .cascadingOption:
+            let (ids, childID) = extractSelectedOptionIDs(rawValue: rawValue, isSprintField: false)
+            guard let parentID = ids.first,
+                  let parent = field.allowedOptions.first(where: { $0.id == parentID })
+            else { return nil }
+            let child = childID.flatMap { cid in parent.children.first(where: { $0.id == cid }) }
+            return .cascadingOption(parent: parent, child: child)
+
+        case .sprint:
+            let (ids, _) = extractSelectedOptionIDs(rawValue: rawValue, isSprintField: true)
+            guard let firstID = ids.first, let intID = Int(firstID) else { return nil }
+            if let match = availableSprints.first(where: { $0.id == intID }) {
+                return .sprint(match)
+            }
+            if let arr = rawValue as? [[String: Any]],
+               let dict = arr.first(where: { ($0["id"] as? Int) == intID }),
+               let name = dict["name"] as? String
+            {
+                let state = SprintState(rawValue: (dict["state"] as? String)?.lowercased() ?? "active") ?? .active
+                return .sprint(Sprint(id: intID, name: name, state: state))
+            }
+            return nil
+
+        case .date:
+            if let str = rawValue as? String, !str.isEmpty {
+                return .date(str)
+            }
+            return nil
+
+        case .user:
+            if let dict = rawValue as? [String: Any],
+               let displayName = dict["displayName"] as? String
+            {
+                let accountId = dict["accountId"] as? String
+                let avatarURL = ((dict["avatarUrls"] as? [String: String])?["48x48"]
+                    ?? (dict["avatarUrls"] as? [String: String])?["32x32"]).flatMap(URL.init(string:))
+                return .user(Assignee(accountId: accountId, displayName: displayName, avatarURL: avatarURL))
+            }
+            return nil
+
+        case .number:
+            if let num = rawValue as? Double {
+                return .number(num)
+            }
+            if let num = rawValue as? Int {
+                return .number(Double(num))
+            }
+            return nil
+
+        case .text:
+            if let str = rawValue as? String, !str.isEmpty {
+                return .text(str)
+            }
+            return nil
+
+        case .richText:
+            if let str = rawValue as? String, !str.isEmpty {
+                return .richText(str)
+            }
+            if let dict = rawValue as? [String: Any],
+               let data = try? JSONSerialization.data(withJSONObject: dict)
+            {
+                let blocks = ADFParser.parseDocument(from: data)
+                let md = ADFMarkdownSerializer.markdown(from: blocks)
+                return md.isEmpty ? nil : .richText(md)
+            }
+            return nil
+
+        case .readOnly:
+            return nil
         }
     }
 
@@ -1967,27 +2219,6 @@ private struct IssueDetailFieldsDTO: Decodable {
 private struct PriorityOptionDTO: Decodable {
     let id: String
     let name: String
-}
-
-private struct TransitionEnvelopeDTO: Decodable {
-    struct TransitionDTO: Decodable {
-        let id: String
-        let name: String
-        let to: IssueFieldsDTO.StatusDTO
-
-        func toDomain() -> JiraTransition {
-            JiraTransition(
-                id: id,
-                name: name,
-                toStatus: TicketStatus(
-                    name: to.name,
-                    category: StatusCategory(jiraKey: to.statusCategory?.key)
-                )
-            )
-        }
-    }
-
-    let transitions: [TransitionDTO]
 }
 
 private struct AssignableUserDTO: Decodable {
