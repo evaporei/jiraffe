@@ -115,7 +115,8 @@ enum DemoMediaRenderer {
             (quickOpenCG, 1.4),
             (quickOpenTypedCG, 1.2),
             (ticketGifCG, 2.2),
-            (ticketFindCG, 2.2)
+            (ticketFindCG, 2.2),
+            (tempoCG, 2.4)
         ]
 
         try writeGIF(
