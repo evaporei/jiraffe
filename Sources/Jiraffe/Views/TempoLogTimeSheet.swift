@@ -8,19 +8,22 @@ struct TempoLogTimeDraft: Identifiable, Equatable {
     let durationSeconds: Int
     let preselectedIssue: TempoIssueSummary?
     let initialDescription: String
+    let editingWorklog: TempoWorklog?
 
     init(
         date: Date,
         startTimeSeconds: Int,
         durationSeconds: Int,
         preselectedIssue: TempoIssueSummary? = nil,
-        initialDescription: String = ""
+        initialDescription: String = "",
+        editingWorklog: TempoWorklog? = nil
     ) {
         self.date = date
         self.startTimeSeconds = max(0, min(86_100, startTimeSeconds))
         self.durationSeconds = max(900, min(24 * 3600, durationSeconds))
         self.preselectedIssue = preselectedIssue
         self.initialDescription = initialDescription
+        self.editingWorklog = editingWorklog
     }
 }
 
@@ -107,18 +110,22 @@ struct TempoLogTimeSheet: View {
         TempoDurationFormatter.parseDurationSeconds(durationText)
     }
 
+    private var isEditing: Bool {
+        draft.editingWorklog != nil
+    }
+
     private var canSubmit: Bool {
-        selectedIssue != nil && parsedDurationSeconds != nil && !isSubmitting
+        (isEditing || selectedIssue != nil) && parsedDurationSeconds != nil && !isSubmitting
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // Sheet title header
             HStack(spacing: 8) {
-                Image(systemName: "clock.badge.plus")
+                Image(systemName: isEditing ? "clock.arrow.2.circlepath" : "clock.badge.plus")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text("Log Time")
+                Text(isEditing ? "Edit Time Log" : "Log Time")
                     .font(.title3.weight(.semibold))
                 Spacer()
                 Text("\(TempoDurationFormatter.formatClock(secondsFromMidnight: startTimeSeconds)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: endTimeSeconds))")
@@ -146,17 +153,19 @@ struct TempoLogTimeSheet: View {
                                 .lineLimit(2)
                         }
                         Spacer(minLength: 6)
-                        Button {
-                            selectedIssue = nil
-                            issueQuery = ""
-                            remoteResults = []
-                            isIssueSearchFocused = true
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                        if !isEditing {
+                            Button {
+                                selectedIssue = nil
+                                issueQuery = ""
+                                remoteResults = []
+                                isIssueSearchFocused = true
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Change issue")
                         }
-                        .buttonStyle(.plain)
-                        .help("Change issue")
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -416,7 +425,7 @@ struct TempoLogTimeSheet: View {
 
             // Footer buttons
             HStack {
-                Text("⌘↩ to log time")
+                Text(isEditing ? "⌘↩ to save changes" : "⌘↩ to log time")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()
@@ -433,10 +442,10 @@ struct TempoLogTimeSheet: View {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Logging…")
+                            Text(isEditing ? "Saving…" : "Logging…")
                         }
                     } else {
-                        Text("Log Time")
+                        Text(isEditing ? "Save Changes" : "Log Time")
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -500,21 +509,36 @@ struct TempoLogTimeSheet: View {
     }
 
     private func submit() {
-        guard let issue = selectedIssue, let seconds = parsedDurationSeconds else { return }
+        guard let seconds = parsedDurationSeconds else { return }
         errorMessage = nil
         isSubmitting = true
 
         Task {
             do {
-                let created = try await viewModel.logWorklog(
-                    issue: issue,
-                    date: date,
-                    startTimeSeconds: startTimeSeconds,
-                    timeSpentSeconds: seconds,
-                    description: descriptionText
-                )
+                let result: TempoWorklog
+                if let existing = draft.editingWorklog {
+                    result = try await viewModel.updateWorklog(
+                        existing,
+                        date: date,
+                        startTimeSeconds: startTimeSeconds,
+                        timeSpentSeconds: seconds,
+                        description: descriptionText
+                    )
+                } else {
+                    guard let issue = selectedIssue else {
+                        isSubmitting = false
+                        return
+                    }
+                    result = try await viewModel.logWorklog(
+                        issue: issue,
+                        date: date,
+                        startTimeSeconds: startTimeSeconds,
+                        timeSpentSeconds: seconds,
+                        description: descriptionText
+                    )
+                }
                 isSubmitting = false
-                onLogged(created)
+                onLogged(result)
                 dismiss()
             } catch {
                 isSubmitting = false

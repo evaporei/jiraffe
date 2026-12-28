@@ -588,6 +588,157 @@ struct TempoTests {
         // Suggestion reappears once the worklog is deleted
         #expect(vm.displayDays[0].suggestions.count == 1)
     }
+
+    @Test("Updates and extends existing Tempo worklogs via PUT with rollback on failure")
+    @MainActor
+    func extendsWorklogAndRollsBackOnFailure() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tempo-put-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let envURL = tempDir.appendingPathComponent(".env")
+        try """
+        JIRA_BASE_URL=https://demo.atlassian.net
+        JIRA_EMAIL=dev@example.com
+        JIRA_BOARD_ID=42
+        ATTLASIAN_API_KEY=jira-key
+        TEMPO_API_TOKEN=tempo-key
+        """.write(to: envURL, atomically: true, encoding: .utf8)
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: envURL,
+            keychain: InMemoryTempoKeychain(),
+            tempoKeychain: InMemoryTempoKeychain(),
+            defaultsSuiteName: "com.jiraffe.tests.tempo-put.\(UUID().uuidString)"
+        )
+
+        final class PutControl: @unchecked Sendable {
+            var shouldFailNextPut = false
+            var putCount = 0
+        }
+        let control = PutControl()
+
+        let transport = MockTempoTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/myself" {
+                return (#"{"accountId": "712020:acc-9", "displayName": "Grace Hopper"}"#, 200)
+            }
+            if url.path == "/4/worklogs/user/712020:acc-9" {
+                return (
+                    """
+                    {
+                      "metadata": {},
+                      "results": [
+                        {
+                          "tempoWorklogId": 77701,
+                          "issue": { "id": 10410 },
+                          "timeSpentSeconds": 900,
+                          "billableSeconds": 900,
+                          "startDate": "2026-12-28",
+                          "startTime": "12:00:00",
+                          "description": "Initial 15m"
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/user-schedule/712020:acc-9" {
+                return (#"{"results": [{"date": "2026-12-28", "requiredSeconds": 28800, "type": "WORKING_DAY"}]}"#, 200)
+            }
+            if url.path == "/rest/api/3/search/jql" {
+                let query = url.query?.removingPercentEncoding ?? ""
+                if query.contains("expand=changelog") {
+                    return (#"{"issues": []}"#, 200)
+                }
+                return (
+                    """
+                    {
+                      "issues": [
+                        {
+                          "id": "10410",
+                          "key": "DEMO-410",
+                          "fields": { "summary": "Extendable ticket", "issuetype": { "name": "Bug" } }
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/worklogs/77701", request.httpMethod == "PUT" {
+                control.putCount += 1
+                if control.shouldFailNextPut {
+                    return (#"{"message": "Server error"}"#, 500)
+                }
+                let bodyData = try #require(request.httpBody)
+                let json = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+                #expect(json["authorAccountId"] as? String == "712020:acc-9")
+                #expect(json["issueId"] as? Int == 10410)
+                #expect(json["startDate"] as? String == "2026-12-28")
+                #expect(json["startTime"] as? String == "12:00:00")
+                #expect(json["timeSpentSeconds"] as? Int == 7200)
+                #expect(json["billableSeconds"] as? Int == 7200)
+                return (
+                    """
+                    {
+                      "tempoWorklogId": 77701,
+                      "issue": { "id": 10410 },
+                      "timeSpentSeconds": 7200,
+                      "billableSeconds": 7200,
+                      "startDate": "2026-12-28",
+                      "startTime": "12:00:00",
+                      "description": "Extended to 2h"
+                    }
+                    """,
+                    200
+                )
+            }
+            return ("{}", 404)
+        }
+
+        let calendar = TempoWeekMath.isoCalendar
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12)))
+        let vm = TempoViewModel(
+            initialDate: monday,
+            credentialProvider: provider,
+            persistenceStore: .disabled,
+            transport: transport
+        )
+        await vm.refresh()
+        let original = try #require(vm.displayDays[0].worklogs.first)
+        #expect(original.timeSpentSeconds == 900)
+
+        // Extend 15m -> 2h
+        let updated = try await vm.updateWorklog(
+            original,
+            startTimeSeconds: 12 * 3600,
+            timeSpentSeconds: 7200,
+            description: "Extended to 2h"
+        )
+        #expect(control.putCount == 1)
+        #expect(updated.timeSpentSeconds == 7200)
+        #expect(vm.totalLoggedSeconds == 7200)
+        #expect(vm.displayDays[0].worklogs.first?.timeSpentSeconds == 7200)
+        #expect(vm.displayDays[0].worklogs.first?.displayKey == "DEMO-410")
+
+        // Failure rolls back cleanly to 2h
+        control.shouldFailNextPut = true
+        do {
+            _ = try await vm.updateWorklog(
+                updated,
+                startTimeSeconds: 12 * 3600,
+                timeSpentSeconds: 10_800,
+                description: "Should roll back"
+            )
+            Issue.record("Expected PUT failure to throw")
+        } catch {
+            #expect(vm.totalLoggedSeconds == 7200)
+            #expect(vm.displayDays[0].worklogs.first?.timeSpentSeconds == 7200)
+        }
+    }
 }
 
 private final class InMemoryTempoKeychain: KeychainTokenStore, @unchecked Sendable {

@@ -540,6 +540,25 @@ struct TempoWeekView: View {
                                 },
                                 onDeleteWorklog: { worklog in
                                     deleteWorklog(worklog)
+                                },
+                                onEditWorklog: { worklog in
+                                    selectedEntryID = nil
+                                    logTimeDraft = TempoLogTimeDraft(
+                                        date: day.date,
+                                        startTimeSeconds: worklog.startTimeSeconds,
+                                        durationSeconds: worklog.timeSpentSeconds,
+                                        preselectedIssue: worklog.issue ?? TempoIssueSummary(
+                                            id: worklog.issueId,
+                                            key: worklog.displayKey,
+                                            summary: worklog.displayTitle,
+                                            issueTypeName: worklog.issueTypeName
+                                        ),
+                                        initialDescription: worklog.description ?? "",
+                                        editingWorklog: worklog
+                                    )
+                                },
+                                onResizeWorklog: { worklog, newStart, newDuration in
+                                    resizeWorklog(worklog, startTimeSeconds: newStart, durationSeconds: newDuration)
                                 }
                             )
                             .frame(maxWidth: .infinity)
@@ -606,6 +625,23 @@ struct TempoWeekView: View {
         }
     }
 
+    private func resizeWorklog(_ worklog: TempoWorklog, startTimeSeconds: Int, durationSeconds: Int) {
+        Task {
+            do {
+                try await viewModel.updateWorklog(
+                    worklog,
+                    date: nil,
+                    startTimeSeconds: startTimeSeconds,
+                    timeSpentSeconds: durationSeconds,
+                    description: worklog.description
+                )
+                actionErrorMessage = nil
+            } catch {
+                actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func weekdayShort(_ date: Date) -> String {
         Self.weekdayFormatter.string(from: date)
     }
@@ -644,10 +680,17 @@ private struct TempoDayGridColumn: View {
     let onSelectTimeRange: (Int, Int) -> Void
     let onLogSuggestion: (TempoSuggestion) -> Void
     let onDeleteWorklog: (TempoWorklog) -> Void
+    let onEditWorklog: (TempoWorklog) -> Void
+    let onResizeWorklog: (TempoWorklog, Int, Int) -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var hoveredQuarterSeconds: Int?
     @State private var dragRangeSeconds: (start: Int, end: Int)?
+    @State private var activeResize: (worklogID: Int, start: Int, end: Int)?
+
+    private var columnCoordinateSpaceName: String {
+        "tempo-day-column-\(day.dateKey)"
+    }
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -770,7 +813,7 @@ private struct TempoDayGridColumn: View {
                 }
 
                 // Subtle Tempo-style "HH:mm +" hover indicator on empty grid space
-                if canLogTime, dragRangeSeconds == nil, let hovered = hoveredQuarterSeconds {
+                if canLogTime, dragRangeSeconds == nil, activeResize == nil, let hovered = hoveredQuarterSeconds {
                     hoverTimeIndicator(seconds: hovered, width: geo.size.width)
                 }
 
@@ -786,8 +829,19 @@ private struct TempoDayGridColumn: View {
 
                 // Worklogs + Jira Activity suggestion cards
                 ForEach(positionedEntries) { item in
-                    let y = CGFloat(item.entry.startTimeSeconds) / 3600.0 * hourHeight
-                    let rawHeight = CGFloat(item.entry.durationSeconds) / 3600.0 * hourHeight
+                    let liveResize: (start: Int, end: Int)? = {
+                        if case .worklog(let wl) = item.entry,
+                           let current = activeResize,
+                           current.worklogID == wl.id
+                        {
+                            return (current.start, current.end)
+                        }
+                        return nil
+                    }()
+                    let effectiveStart = liveResize?.start ?? item.entry.startTimeSeconds
+                    let effectiveDuration = liveResize.map { max(900, $0.end - $0.start) } ?? item.entry.durationSeconds
+                    let y = CGFloat(effectiveStart) / 3600.0 * hourHeight
+                    let rawHeight = CGFloat(effectiveDuration) / 3600.0 * hourHeight
                     let cardHeight = max(metrics.pt(22), rawHeight - 2)
                     let horizontalPadding: CGFloat = 3
                     let columnGap: CGFloat = 3
@@ -813,9 +867,43 @@ private struct TempoDayGridColumn: View {
                                 worklog: worklog,
                                 cardHeight: cardHeight,
                                 baseURL: baseURL,
+                                canEdit: canLogTime,
+                                columnCoordinateSpaceName: columnCoordinateSpaceName,
+                                liveResizeDurationSeconds: liveResize.map { max(900, $0.end - $0.start) },
+                                liveResizeRangeText: liveResize.map {
+                                    "\(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.start)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.end))"
+                                },
                                 isPopoverPresented: popoverBinding,
                                 onOpenTicket: onOpenTicket,
-                                onDelete: { onDeleteWorklog(worklog) }
+                                onEdit: { onEditWorklog(worklog) },
+                                onDelete: { onDeleteWorklog(worklog) },
+                                onResizeChanged: { edge, pointerY in
+                                    let clampedStart: Int
+                                    let clampedEnd: Int
+                                    switch edge {
+                                    case .bottom:
+                                        clampedStart = worklog.startTimeSeconds
+                                        clampedEnd = max(
+                                            worklog.startTimeSeconds + 900,
+                                            min(86_400, ceilQuarterHourSeconds(for: pointerY))
+                                        )
+                                    case .top:
+                                        clampedEnd = worklog.endTimeSeconds
+                                        clampedStart = max(
+                                            0,
+                                            min(worklog.endTimeSeconds - 900, floorQuarterHourSeconds(for: pointerY))
+                                        )
+                                    }
+                                    activeResize = (worklog.id, clampedStart, clampedEnd)
+                                },
+                                onResizeEnded: {
+                                    guard let final = activeResize, final.worklogID == worklog.id else { return }
+                                    activeResize = nil
+                                    let newDuration = max(900, final.end - final.start)
+                                    if final.start != worklog.startTimeSeconds || newDuration != worklog.timeSpentSeconds {
+                                        onResizeWorklog(worklog, final.start, newDuration)
+                                    }
+                                }
                             )
                         case .suggestion(let suggestion):
                             TempoSuggestionCardView(
@@ -831,8 +919,10 @@ private struct TempoDayGridColumn: View {
                     }
                     .frame(width: cardWidth, height: cardHeight)
                     .offset(x: x, y: y + 1)
+                    .zIndex(liveResize != nil ? 50 : 1)
                 }
             }
+            .coordinateSpace(name: columnCoordinateSpaceName)
             .overlay(alignment: .leading) {
                 Rectangle()
                     .fill(Color(nsColor: .separatorColor).opacity(0.35))
@@ -933,19 +1023,43 @@ private struct TempoDayGridColumn: View {
 
 // MARK: - Worklog Event Card
 
+private enum WorklogResizeEdge {
+    case top
+    case bottom
+}
+
 private struct TempoWorklogCardView: View {
     let worklog: TempoWorklog
     let cardHeight: CGFloat
     let baseURL: URL
+    let canEdit: Bool
+    let columnCoordinateSpaceName: String
+    let liveResizeDurationSeconds: Int?
+    let liveResizeRangeText: String?
     @Binding var isPopoverPresented: Bool
     let onOpenTicket: (TempoIssueSummary) -> Void
+    let onEdit: () -> Void
     let onDelete: () -> Void
+    let onResizeChanged: (WorklogResizeEdge, CGFloat) -> Void
+    let onResizeEnded: () -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var isHovered = false
+    @State private var isHoveringResizeHandle = false
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
+    }
+
+    private var isResizing: Bool {
+        liveResizeDurationSeconds != nil
+    }
+
+    private var displayedDurationText: String {
+        if let liveSecs = liveResizeDurationSeconds {
+            return TempoDurationFormatter.format(seconds: liveSecs)
+        }
+        return worklog.formattedDuration
     }
 
     private var isCompact: Bool {
@@ -1014,22 +1128,53 @@ private struct TempoWorklogCardView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
                     .strokeBorder(
-                        isHovered || isPopoverPresented
-                            ? accentColor.opacity(0.65)
-                            : Color(nsColor: .separatorColor).opacity(0.55),
-                        lineWidth: isHovered || isPopoverPresented ? 1.25 : 0.75
+                        isResizing
+                            ? Color.accentColor
+                            : (isHovered || isPopoverPresented
+                                ? accentColor.opacity(0.65)
+                                : Color(nsColor: .separatorColor).opacity(0.55)),
+                        lineWidth: isResizing ? 1.5 : (isHovered || isPopoverPresented ? 1.25 : 0.75)
                     )
             )
-            .shadow(color: .black.opacity(0.14), radius: 2, x: 0, y: 1)
+            .shadow(color: .black.opacity(isResizing ? 0.28 : 0.14), radius: isResizing ? 6 : 2, x: 0, y: 1)
             .contentShape(RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous))
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .top) {
+            if canEdit && cardHeight >= metrics.pt(36) {
+                resizeHandle(edge: .top)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if canEdit {
+                resizeHandle(edge: .bottom)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let liveResizeRangeText {
+                Text("\(liveResizeRangeText) · \(displayedDurationText)")
+                    .font(metrics.font(9.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor, in: Capsule())
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
         .onHover { isHovered = $0 }
         .help(tooltipText)
         .popover(isPresented: $isPopoverPresented, arrowEdge: .trailing) {
             worklogDetailPopover
         }
         .contextMenu {
+            if canEdit {
+                Button("Edit Time…") {
+                    isPopoverPresented = false
+                    onEdit()
+                }
+                Divider()
+            }
             if let issue = worklog.issue {
                 Button("Open \(issue.key) in Tab") {
                     onOpenTicket(issue)
@@ -1067,7 +1212,7 @@ private struct TempoWorklogCardView: View {
 
             Spacer(minLength: metrics.pt(2))
 
-            Text(worklog.formattedDuration)
+            Text(displayedDurationText)
                 .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.primary)
                 .fixedSize()
@@ -1111,7 +1256,7 @@ private struct TempoWorklogCardView: View {
 
                 Spacer(minLength: metrics.pt(2))
 
-                Text(worklog.formattedDuration)
+                Text(displayedDurationText)
                     .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.primary)
                     .fixedSize()
@@ -1120,6 +1265,45 @@ private struct TempoWorklogCardView: View {
         .padding(.horizontal, metrics.pt(6))
         .padding(.vertical, metrics.pt(5))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func resizeHandle(edge: WorklogResizeEdge) -> some View {
+        let hitHeight: CGFloat = cardHeight < metrics.pt(30) ? 6 : 7
+        return ZStack {
+            Color.clear
+            if isHovered || isHoveringResizeHandle || isResizing {
+                Capsule()
+                    .fill(isResizing ? Color.accentColor : Color.primary.opacity(0.42))
+                    .frame(width: 24, height: 2.5)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: hitHeight)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering && !isHoveringResizeHandle {
+                NSCursor.resizeUpDown.push()
+                isHoveringResizeHandle = true
+            } else if !hovering && isHoveringResizeHandle {
+                NSCursor.pop()
+                isHoveringResizeHandle = false
+            }
+        }
+        .onDisappear {
+            if isHoveringResizeHandle {
+                NSCursor.pop()
+                isHoveringResizeHandle = false
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .named(columnCoordinateSpaceName))
+                .onChanged { value in
+                    onResizeChanged(edge, value.location.y)
+                }
+                .onEnded { _ in
+                    onResizeEnded()
+                }
+        )
     }
 
     private var worklogDetailPopover: some View {
@@ -1165,14 +1349,25 @@ private struct TempoWorklogCardView: View {
 
             Divider()
             HStack(spacing: 8) {
+                if canEdit {
+                    Button {
+                        isPopoverPresented = false
+                        onEdit()
+                    } label: {
+                        Label("Edit", systemImage: "pencil")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
                 if let issue = worklog.issue {
                     Button {
                         isPopoverPresented = false
                         onOpenTicket(issue)
                     } label: {
-                        Label("Open Ticket", systemImage: "arrow.up.right.square")
+                        Label("Ticket", systemImage: "arrow.up.right.square")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
 
                     if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
@@ -1186,15 +1381,17 @@ private struct TempoWorklogCardView: View {
 
                 Spacer()
 
-                Button(role: .destructive) {
-                    isPopoverPresented = false
-                    onDelete()
-                } label: {
-                    Image(systemName: "trash")
+                if canEdit {
+                    Button(role: .destructive) {
+                        isPopoverPresented = false
+                        onDelete()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Delete worklog")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Delete worklog")
             }
         }
         .padding(14)
