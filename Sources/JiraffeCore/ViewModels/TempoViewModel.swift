@@ -10,6 +10,7 @@ public final class TempoViewModel {
     public private(set) var weekStartDate: Date
     public private(set) var snapshot: TempoWeekSnapshot?
     public private(set) var isLoading = false
+    public private(set) var isLoadingSuggestions = false
     public private(set) var errorMessage: String?
     public private(set) var isMissingTempoToken = false
     public var showSuggestions = true
@@ -364,6 +365,97 @@ public final class TempoViewModel {
         return enriched
     }
 
+    /// Updates an existing Tempo worklog's date, start time, duration, or description optimistically,
+    /// rolling back if Tempo rejects the update.
+    @discardableResult
+    public func updateWorklog(
+        _ existing: TempoWorklog,
+        date: Date? = nil,
+        startTimeSeconds: Int,
+        timeSpentSeconds: Int,
+        description: String?
+    ) async throws -> TempoWorklog {
+        let clampedDuration = max(60, timeSpentSeconds)
+        let clampedStart = max(0, min(86_340, startTimeSeconds))
+        let newDateKey = date.map { TempoWeekMath.dateKey(for: $0) } ?? existing.startDate
+        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDesc = (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
+
+        let optimistic = TempoWorklog(
+            id: existing.id,
+            issueId: existing.issueId,
+            issue: existing.issue,
+            startDate: newDateKey,
+            startTimeSeconds: clampedStart,
+            timeSpentSeconds: clampedDuration,
+            billableSeconds: clampedDuration,
+            description: normalizedDesc
+        )
+
+        if demoMode {
+            if newDateKey != existing.startDate {
+                removeWorklogFromCache(id: existing.id, startDate: existing.startDate)
+            }
+            insertWorklogIntoCache(optimistic)
+            return optimistic
+        }
+
+        let previousSnapshot = snapshot
+        let previousCache = weekCache
+
+        // Apply optimistic resize/edit immediately for instant visual feedback
+        if newDateKey != existing.startDate {
+            removeWorklogFromCache(id: existing.id, startDate: existing.startDate)
+        }
+        insertWorklogIntoCache(optimistic)
+
+        do {
+            let config = try credentialProvider.resolve()
+            guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
+                isMissingTempoToken = true
+                throw TempoClientError.missingToken
+            }
+
+            let jiraClient = JiraClient(config: config, transport: transport)
+            let tempoClient = TempoClient(apiToken: tempoToken, transport: transport)
+
+            let user: Assignee
+            if let cachedUser {
+                user = cachedUser
+            } else {
+                let fetchedUser = try await jiraClient.fetchCurrentUser()
+                self.cachedUser = fetchedUser
+                user = fetchedUser
+            }
+
+            guard let accountId = user.accountId, !accountId.isEmpty else {
+                throw TempoClientError.decodingError("Current Jira user does not have an accountId.")
+            }
+
+            let rawUpdated = try await tempoClient.updateWorklog(
+                id: existing.id,
+                authorAccountId: accountId,
+                issueId: existing.issueId,
+                startDate: newDateKey,
+                startTimeSeconds: clampedStart,
+                timeSpentSeconds: clampedDuration,
+                description: normalizedDesc
+            )
+            let resolvedIssue = existing.issue ?? cachedIssuesByID[rawUpdated.issueId]
+            let enriched = rawUpdated.withIssue(resolvedIssue)
+            if enriched.startDate != existing.startDate {
+                removeWorklogFromCache(id: existing.id, startDate: existing.startDate)
+            }
+            insertWorklogIntoCache(enriched)
+            return enriched
+        } catch {
+            // Roll back on failure
+            weekCache = previousCache
+            snapshot = previousSnapshot
+            throw error
+        }
+    }
+
     /// Deletes a logged worklog from Tempo v4 and removes it from the calendar.
     public func deleteWorklog(_ worklog: TempoWorklog) async throws {
         if !demoMode {
@@ -519,6 +611,7 @@ public final class TempoViewModel {
         let loadID = UUID()
         activeLoadID = loadID
         isLoading = true
+        isLoadingSuggestions = true
         errorMessage = nil
         isMissingTempoToken = false
 
@@ -542,6 +635,7 @@ public final class TempoViewModel {
                 isMissingTempoToken = true
                 errorMessage = TempoClientError.missingToken.localizedDescription
                 isLoading = false
+                isLoadingSuggestions = false
                 return
             }
 
@@ -561,6 +655,16 @@ public final class TempoViewModel {
                 throw TempoClientError.decodingError("Current Jira user does not have an accountId.")
             }
 
+            // Start Jira activity suggestions fetch concurrently so it runs in parallel,
+            // while allowing fast Tempo worklogs + schedule to render first.
+            let activityTask = Task { () -> [TempoActivityEvent] in
+                (try? await jiraClient.fetchUserActivityEvents(
+                    accountId: accountId,
+                    from: startKey,
+                    to: endKey
+                )) ?? []
+            }
+
             async let worklogsTask = tempoClient.fetchWorklogs(
                 accountId: accountId,
                 from: startKey,
@@ -573,17 +677,9 @@ public final class TempoViewModel {
                     to: endKey
                 )) ?? [:]
             }()
-            async let activityTask: [TempoActivityEvent] = {
-                (try? await jiraClient.fetchUserActivityEvents(
-                    accountId: accountId,
-                    from: startKey,
-                    to: endKey
-                )) ?? []
-            }()
 
             let rawWorklogs = try await worklogsTask
             let scheduleByDate = await scheduleTask
-            let serverEvents = await activityTask
 
             let missingIssueIDs = Set(rawWorklogs.map(\.issueId)).filter { cachedIssuesByID[$0] == nil }
             if !missingIssueIDs.isEmpty {
@@ -599,51 +695,65 @@ public final class TempoViewModel {
             }
             let worklogsByDate = Dictionary(grouping: enrichedWorklogs, by: \.startDate)
 
-            let combinedEvents = serverEvents + localActivityEvents
-            let suggestionsByDate = TempoSuggestionBuilder.buildSuggestions(
-                from: combinedEvents,
-                loggedWorklogs: enrichedWorklogs,
-                weekDateKeys: weekKeys
-            )
-
-            let columns: [TempoDayColumn] = dates.map { date in
-                let key = TempoWeekMath.dateKey(for: date)
-                let schedule = scheduleByDate[key]
-                let required = schedule?.requiredSeconds ?? TempoWeekMath.defaultRequiredSeconds(for: date)
-                let dayType = schedule?.dayType ?? (required == 0 ? "NON_WORKING_DAY" : "WORKING_DAY")
-                let dayWorklogs = (worklogsByDate[key] ?? []).sorted { lhs, rhs in
-                    if lhs.startTimeSeconds != rhs.startTimeSeconds {
-                        return lhs.startTimeSeconds < rhs.startTimeSeconds
+            func makeSnapshot(serverEvents: [TempoActivityEvent]) -> TempoWeekSnapshot {
+                let combinedEvents = serverEvents + localActivityEvents
+                let suggestionsByDate = TempoSuggestionBuilder.buildSuggestions(
+                    from: combinedEvents,
+                    loggedWorklogs: enrichedWorklogs,
+                    weekDateKeys: weekKeys
+                )
+                let columns: [TempoDayColumn] = dates.map { date in
+                    let key = TempoWeekMath.dateKey(for: date)
+                    let schedule = scheduleByDate[key]
+                    let required = schedule?.requiredSeconds ?? TempoWeekMath.defaultRequiredSeconds(for: date)
+                    let dayType = schedule?.dayType ?? (required == 0 ? "NON_WORKING_DAY" : "WORKING_DAY")
+                    let dayWorklogs = (worklogsByDate[key] ?? []).sorted { lhs, rhs in
+                        if lhs.startTimeSeconds != rhs.startTimeSeconds {
+                            return lhs.startTimeSeconds < rhs.startTimeSeconds
+                        }
+                        return lhs.id < rhs.id
                     }
-                    return lhs.id < rhs.id
+                    return TempoDayColumn(
+                        dateKey: key,
+                        date: date,
+                        requiredSeconds: required,
+                        dayType: dayType,
+                        worklogs: dayWorklogs,
+                        suggestions: suggestionsByDate[key] ?? []
+                    )
                 }
-                return TempoDayColumn(
-                    dateKey: key,
-                    date: date,
-                    requiredSeconds: required,
-                    dayType: dayType,
-                    worklogs: dayWorklogs,
-                    suggestions: suggestionsByDate[key] ?? []
+                return TempoWeekSnapshot(
+                    weekStart: startKey,
+                    weekEnd: endKey,
+                    user: user,
+                    days: columns,
+                    fetchedAt: Date()
                 )
             }
 
-            let built = TempoWeekSnapshot(
-                weekStart: startKey,
-                weekEnd: endKey,
-                user: user,
-                days: columns,
-                fetchedAt: Date()
-            )
+            // Phase 1: publish worklogs & schedule immediately (with any cached/local suggestions)
+            guard activeLoadID == loadID else {
+                activityTask.cancel()
+                return
+            }
+            let initialSnapshot = makeSnapshot(serverEvents: serverActivityByWeek[startKey] ?? [])
+            weekCache[startKey] = initialSnapshot
+            snapshot = initialSnapshot
+            isLoading = false
 
+            // Phase 2: await Jira changelog/comment suggestions and merge them in
+            let serverEvents = await activityTask.value
             guard activeLoadID == loadID else { return }
             serverActivityByWeek[startKey] = serverEvents
-            weekCache[startKey] = built
-            snapshot = built
-            isLoading = false
+            let enrichedSnapshot = makeSnapshot(serverEvents: serverEvents)
+            weekCache[startKey] = enrichedSnapshot
+            snapshot = enrichedSnapshot
+            isLoadingSuggestions = false
         } catch {
             guard activeLoadID == loadID else { return }
             errorMessage = error.localizedDescription
             isLoading = false
+            isLoadingSuggestions = false
         }
     }
 

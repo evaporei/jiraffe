@@ -214,6 +214,7 @@ struct TempoWeekView: View {
 
     private var suggestionsToggleButton: some View {
         let isOn = viewModel.showSuggestions
+        let isLoadingSuggestions = viewModel.isLoadingSuggestions
         let suggestedTotal = viewModel.totalSuggestedSeconds
         let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
 
@@ -221,12 +222,18 @@ struct TempoWeekView: View {
             viewModel.showSuggestions.toggle()
         } label: {
             HStack(spacing: metrics.pt(5)) {
-                Image(systemName: "diamond.fill")
-                    .font(metrics.font(9.5, weight: .semibold))
-                    .foregroundStyle(isOn ? jiraBlue : .secondary)
-                Text("Suggestions")
+                if isLoadingSuggestions {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "diamond.fill")
+                        .font(metrics.font(9.5, weight: .semibold))
+                        .foregroundStyle(isOn ? jiraBlue : .secondary)
+                }
+                Text(isLoadingSuggestions ? "Loading suggestions…" : "Suggestions")
                     .font(metrics.font(11.5, weight: .medium))
-                if suggestedTotal > 0 {
+                    .foregroundStyle(isLoadingSuggestions ? .secondary : .primary)
+                if !isLoadingSuggestions && suggestedTotal > 0 {
                     Text(TempoDurationFormatter.format(seconds: suggestedTotal))
                         .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(isOn ? jiraBlue : .secondary)
@@ -248,7 +255,11 @@ struct TempoWeekView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(isOn ? "Hide Jira activity suggestions" : "Show Jira activity suggestions")
+        .help(
+            isLoadingSuggestions
+                ? "Fetching Jira activity suggestions…"
+                : (isOn ? "Hide Jira activity suggestions" : "Show Jira activity suggestions")
+        )
     }
 
     private var weekSummaryPill: some View {
