@@ -39,7 +39,9 @@ struct PersistenceTests {
 
         // Simulate app relaunch with a fresh store reading from the same directory
         let store2 = TabWorkspaceStore(persistenceStore: PersistenceStore(baseDirectoryURL: tempDir))
-        #expect(store2.tabs.count == 3)
+        #expect(store2.tabs.count == 4)
+        #expect(store2.tempoTabs.count == 1)
+        #expect(store2.boardTabs.count == 1)
         #expect(store2.ticketTabs.map(\.title) == ["DEMO-10567", "DEMO-6842"])
         #expect(store2.selectedTabID == "ticket-DEMO-10567")
     }

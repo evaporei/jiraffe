@@ -96,11 +96,16 @@ public struct CredentialProvider: Sendable {
 
     public let dotEnvSearchURLs: [URL]
     private let keychain: any KeychainTokenStore
+    private let tempoKeychain: any KeychainTokenStore
     private let defaultsSuiteName: String?
 
     public init(
         defaultDotEnvURL: URL? = nil,
         keychain: any KeychainTokenStore = SystemKeychainTokenStore(),
+        tempoKeychain: any KeychainTokenStore = SystemKeychainTokenStore(
+            service: "com.evaporei.jiraffe.jira",
+            account: "tempo_api_token"
+        ),
         defaultsSuiteName: String? = nil
     ) {
         if let defaultDotEnvURL {
@@ -109,6 +114,7 @@ public struct CredentialProvider: Sendable {
             self.dotEnvSearchURLs = Self.defaultDotEnvSearchURLs()
         }
         self.keychain = keychain
+        self.tempoKeychain = tempoKeychain
         self.defaultsSuiteName = defaultsSuiteName
     }
 
@@ -181,7 +187,11 @@ public struct CredentialProvider: Sendable {
         )
     }
 
-    public func saveSettings(_ settings: StoredSettings, apiTokenOverride: String?) throws {
+    public func saveSettings(
+        _ settings: StoredSettings,
+        apiTokenOverride: String?,
+        tempoTokenOverride: String? = nil
+    ) throws {
         let defaults = userDefaults()
         defaults.set(settings.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.baseURLDefaultsKey)
         defaults.set(settings.email.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.emailDefaultsKey)
@@ -195,6 +205,15 @@ public struct CredentialProvider: Sendable {
                 try keychain.saveToken(trimmed)
             }
         }
+
+        if let tempoTokenOverride {
+            let trimmed = tempoTokenOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                try tempoKeychain.deleteToken()
+            } else {
+                try tempoKeychain.saveToken(trimmed)
+            }
+        }
     }
 
     public func clearOverrides() throws {
@@ -203,10 +222,15 @@ public struct CredentialProvider: Sendable {
         defaults.removeObject(forKey: Self.emailDefaultsKey)
         defaults.removeObject(forKey: Self.boardIdDefaultsKey)
         try keychain.deleteToken()
+        try tempoKeychain.deleteToken()
     }
 
     public func hasKeychainToken() -> Bool {
         keychain.readToken() != nil
+    }
+
+    public func hasTempoKeychainToken() -> Bool {
+        tempoKeychain.readToken() != nil
     }
 
     public func resolve(
@@ -223,6 +247,7 @@ public struct CredentialProvider: Sendable {
 
         let email = nonEmpty(environment["JIRA_EMAIL"]) ?? settings.email
         let boardId = environment["JIRA_BOARD_ID"].flatMap(Int.init) ?? settings.boardId
+        let resolvedTempoToken = resolveTempoToken(environment: environment)
 
         // 1. Environment variable
         if let envToken = nonEmpty(environment["ATTLASIAN_API_KEY"]) ?? nonEmpty(environment["JIRA_API_TOKEN"]) {
@@ -231,6 +256,7 @@ public struct CredentialProvider: Sendable {
                 email: email,
                 boardId: boardId,
                 apiToken: envToken,
+                tempoApiToken: resolvedTempoToken,
                 source: .environment
             )
         }
@@ -242,6 +268,7 @@ public struct CredentialProvider: Sendable {
                 email: email,
                 boardId: boardId,
                 apiToken: keychainToken,
+                tempoApiToken: resolvedTempoToken,
                 source: .keychain
             )
         }
@@ -264,11 +291,13 @@ public struct CredentialProvider: Sendable {
                     resolvedBaseURL = baseURL
                 }
                 let resolvedBoardId = parsed["JIRA_BOARD_ID"].flatMap(Int.init) ?? boardId
+                let dotEnvTempo = resolvedTempoToken ?? nonEmpty(parsed["TEMPO_API_TOKEN"])
                 return JiraConfig(
                     baseURL: resolvedBaseURL,
                     email: resolvedEmail,
                     boardId: resolvedBoardId,
                     apiToken: token,
+                    tempoApiToken: dotEnvTempo,
                     source: .localDotEnv
                 )
             }
@@ -277,6 +306,23 @@ public struct CredentialProvider: Sendable {
         throw JiraClientError.missingCredentials(
             "No Atlassian API key found in environment, Keychain, or local .env (\(activeDotEnvPathDisplay))."
         )
+    }
+
+    private func resolveTempoToken(environment: [String: String]) -> String? {
+        if let envTempo = nonEmpty(environment["TEMPO_API_TOKEN"]) {
+            return envTempo
+        }
+        if let keychainTempo = tempoKeychain.readToken() {
+            return keychainTempo
+        }
+        for dotEnvURL in dotEnvSearchURLs {
+            guard let content = try? String(contentsOf: dotEnvURL, encoding: .utf8) else { continue }
+            let parsed = Self.parseDotEnv(content)
+            if let token = nonEmpty(parsed["TEMPO_API_TOKEN"]) {
+                return token
+            }
+        }
+        return nil
     }
 
     public static func parseDotEnv(_ content: String) -> [String: String] {

@@ -13,6 +13,7 @@ enum DemoMediaRenderer {
     private static let sidebarWidth: CGFloat = 235
 
     private enum TitlebarMode {
+        case tempo(subtitle: String)
         case board(title: String, subtitle: String, searchQuery: String = "")
         case ticket(key: String, issueType: String)
     }
@@ -23,6 +24,18 @@ enum DemoMediaRenderer {
         app.appearance = NSAppearance(named: .darkAqua)
 
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+
+        // 0. Tempo Week View screenshot
+        let tempoRange = TempoWeekMath.weekRangeLabel(startingMonday: TempoWeekMath.monday(containing: Date()))
+        let tempoCG = try captureFrame(
+            size: defaultWindowSize,
+            titlebar: .tempo(subtitle: tempoRange),
+            pumpSeconds: 0.65,
+            configure: { tabStore, _ in
+                tabStore.select("tempo-my-work")
+            }
+        )
+        try writePNG(tempoCG, to: outputDirectory.appendingPathComponent("tempo.png"))
 
         // 1. Board screenshot (with JRF-404 highlighted)
         let boardCG = try captureFrame(
@@ -138,6 +151,7 @@ enum DemoMediaRenderer {
                 viewModel: stores.viewModel,
                 detailStore: stores.detailStore,
                 inspectorLayoutStore: stores.inspectorLayoutStore,
+                tempoViewModel: stores.tempoViewModel,
                 zoomController: zoomController,
                 initialShowQuickOpen: showQuickOpen,
                 demoQuickOpenQuery: demoQuickOpenQuery,
@@ -244,6 +258,27 @@ enum DemoMediaRenderer {
                 // Right detail portion of the unified macOS toolbar
                 HStack(spacing: 14) {
                     switch mode {
+                    case .tempo(let subtitle):
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Tempo")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(subtitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 16) {
+                            Image(systemName: "safari")
+                                .font(.system(size: 14.5, weight: .regular))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14.5, weight: .regular))
+                                .foregroundStyle(.secondary)
+                        }
+
                     case .board(let title, let subtitle, let searchQuery):
                         VStack(alignment: .leading, spacing: 1) {
                             Text(title)
@@ -419,6 +454,7 @@ private struct DemoCaptureWrapper: View {
     let viewModel: BacklogViewModel
     let detailStore: TicketDetailStore
     let inspectorLayoutStore: InspectorLayoutStore
+    let tempoViewModel: TempoViewModel
     let zoomController: ZoomController
     @State var showSettingsSheet = false
     @State var showQuickOpen: Bool
@@ -430,6 +466,7 @@ private struct DemoCaptureWrapper: View {
         viewModel: BacklogViewModel,
         detailStore: TicketDetailStore,
         inspectorLayoutStore: InspectorLayoutStore,
+        tempoViewModel: TempoViewModel,
         zoomController: ZoomController,
         initialShowQuickOpen: Bool,
         demoQuickOpenQuery: String,
@@ -439,6 +476,7 @@ private struct DemoCaptureWrapper: View {
         self.viewModel = viewModel
         self.detailStore = detailStore
         self.inspectorLayoutStore = inspectorLayoutStore
+        self.tempoViewModel = tempoViewModel
         self.zoomController = zoomController
         self._showQuickOpen = State(initialValue: initialShowQuickOpen)
         self.demoQuickOpenQuery = demoQuickOpenQuery
@@ -450,6 +488,7 @@ private struct DemoCaptureWrapper: View {
             tabStore: tabStore,
             viewModel: viewModel,
             ticketDetailStore: detailStore,
+            tempoViewModel: tempoViewModel,
             showSettingsSheet: $showSettingsSheet,
             showQuickOpen: $showQuickOpen,
             toastMessage: nil,

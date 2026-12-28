@@ -429,17 +429,147 @@ public enum DemoData {
         return details
     }
 
+    public static func makeTempoSnapshot(now: Date = Date()) -> TempoWeekSnapshot {
+        let monday = TempoWeekMath.monday(containing: now)
+        let dates = TempoWeekMath.weekDates(startingMonday: monday)
+        let keys = dates.map { TempoWeekMath.dateKey(for: $0) }
+
+        let jrf404 = TempoIssueSummary(
+            id: 10404,
+            key: "JRF-404",
+            summary: "Production giraffe height overflows u8 on tall acacia trees",
+            issueTypeName: "Bug",
+            statusName: "In Progress"
+        )
+        let jrf512 = TempoIssueSummary(
+            id: 10512,
+            key: "JRF-512",
+            summary: "Stop blaming DNS when it is actually DNS",
+            issueTypeName: "Story",
+            statusName: "In Review"
+        )
+        let jrf895 = TempoIssueSummary(
+            id: 10895,
+            key: "JRF-895",
+            summary: "[Technical Sync] Savanna Core weekly architecture review",
+            issueTypeName: "Task",
+            statusName: "In Progress"
+        )
+        let ops911 = TempoIssueSummary(
+            id: 20911,
+            key: "OPS-911",
+            summary: "PagerDuty woke everyone up because a giraffe sneezed",
+            issueTypeName: "Bug",
+            statusName: "Testing"
+        )
+
+        let byDay: [String: [TempoWorklog]] = [
+            keys[0]: [
+                TempoWorklog(
+                    id: 9001,
+                    issueId: jrf404.id,
+                    issue: jrf404,
+                    startDate: keys[0],
+                    startTimeSeconds: 9 * 3600,
+                    timeSpentSeconds: 2 * 3600 + 30 * 60,
+                    description: "Widen neck_height_cm to u16 and update telemetry parser"
+                ),
+                TempoWorklog(
+                    id: 9002,
+                    issueId: ops911.id,
+                    issue: ops911,
+                    startDate: keys[0],
+                    startTimeSeconds: 12 * 3600,
+                    timeSpentSeconds: 15 * 60,
+                    description: "Quick triage of sneeze alert thresholds"
+                ),
+                TempoWorklog(
+                    id: 9003,
+                    issueId: jrf404.id,
+                    issue: jrf404,
+                    startDate: keys[0],
+                    startTimeSeconds: 12 * 3600 + 15 * 60,
+                    timeSpentSeconds: 3600,
+                    description: "Stepladder regression test & PR review"
+                )
+            ],
+            keys[1]: [
+                TempoWorklog(
+                    id: 9004,
+                    issueId: jrf895.id,
+                    issue: jrf895,
+                    startDate: keys[1],
+                    startTimeSeconds: 10 * 3600,
+                    timeSpentSeconds: 3600,
+                    description: "Weekly technical sync"
+                ),
+                TempoWorklog(
+                    id: 9005,
+                    issueId: jrf512.id,
+                    issue: jrf512,
+                    startDate: keys[1],
+                    startTimeSeconds: 13 * 3600 + 30 * 60,
+                    timeSpentSeconds: 3 * 3600,
+                    description: "Verify resolver caching and TTL telemetry"
+                )
+            ],
+            keys[2]: [
+                TempoWorklog(
+                    id: 9006,
+                    issueId: jrf512.id,
+                    issue: jrf512,
+                    startDate: keys[2],
+                    startTimeSeconds: 9 * 3600 + 30 * 60,
+                    timeSpentSeconds: 2 * 3600,
+                    description: "Pairing on DNS failover metrics"
+                )
+            ],
+            keys[3]: [
+                TempoWorklog(
+                    id: 9007,
+                    issueId: jrf895.id,
+                    issue: jrf895,
+                    startDate: keys[3],
+                    startTimeSeconds: 10 * 3600,
+                    timeSpentSeconds: 3600,
+                    description: "Sprint refinement & telemetry planning"
+                )
+            ]
+        ]
+
+        let columns: [TempoDayColumn] = zip(dates, keys).map { date, key in
+            let req = TempoWeekMath.defaultRequiredSeconds(for: date)
+            return TempoDayColumn(
+                dateKey: key,
+                date: date,
+                requiredSeconds: req,
+                dayType: req == 0 ? "NON_WORKING_DAY" : "WORKING_DAY",
+                worklogs: byDay[key] ?? []
+            )
+        }
+
+        return TempoWeekSnapshot(
+            weekStart: keys[0],
+            weekEnd: keys[6],
+            user: grace,
+            days: columns,
+            fetchedAt: now
+        )
+    }
+
     @MainActor
     public static func makeDemoStores() -> (
         tabStore: TabWorkspaceStore,
         viewModel: BacklogViewModel,
         detailStore: TicketDetailStore,
-        inspectorLayoutStore: InspectorLayoutStore
+        inspectorLayoutStore: InspectorLayoutStore,
+        tempoViewModel: TempoViewModel
     ) {
         let snapshot = makeSnapshot()
         let details = makeTicketDetails()
         let transport = DemoHTTPTransport(snapshot: snapshot)
 
+        let tempoTab = SidebarTab.tempoTab()
         let boardTab = SidebarTab.boardTab(
             boardId: snapshot.board.id,
             title: snapshot.board.name,
@@ -447,6 +577,7 @@ public enum DemoData {
         )
         let tabStore = TabWorkspaceStore(
             initialTabs: [
+                tempoTab,
                 boardTab,
                 SidebarTab.ticketTab(
                     key: "JRF-404",
@@ -481,8 +612,9 @@ public enum DemoData {
         detailStore.seedDemoDetails(details, currentUserAccountId: grace.accountId ?? "demo-grace")
 
         let inspectorLayoutStore = InspectorLayoutStore(persistenceStore: .disabled)
+        let tempoViewModel = TempoViewModel(demoSnapshot: makeTempoSnapshot())
 
-        return (tabStore, viewModel, detailStore, inspectorLayoutStore)
+        return (tabStore, viewModel, detailStore, inspectorLayoutStore, tempoViewModel)
     }
 }
 

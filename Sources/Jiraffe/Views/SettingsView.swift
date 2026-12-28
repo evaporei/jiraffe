@@ -14,6 +14,9 @@ struct SettingsView: View {
     @State private var apiTokenInput: String = ""
     @State private var clearKeychainToken: Bool = false
     @State private var hasStoredKeychainToken: Bool = false
+    @State private var tempoTokenInput: String = ""
+    @State private var clearTempoKeychainToken: Bool = false
+    @State private var hasStoredTempoKeychainToken: Bool = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -51,6 +54,19 @@ struct SettingsView: View {
                     )
                     if hasStoredKeychainToken {
                         Toggle("Remove Keychain override and fall back to local .env", isOn: $clearKeychainToken)
+                            .font(.callout)
+                    }
+                }
+
+                Section("Tempo API Token (Optional)") {
+                    SecureField(
+                        hasStoredTempoKeychainToken
+                            ? "Stored in Keychain (enter new token to replace)"
+                            : "Leave blank to use TEMPO_API_TOKEN from .env",
+                        text: $tempoTokenInput
+                    )
+                    if hasStoredTempoKeychainToken {
+                        Toggle("Remove Tempo Keychain override", isOn: $clearTempoKeychainToken)
                             .font(.callout)
                     }
                 }
@@ -95,6 +111,9 @@ struct SettingsView: View {
         hasStoredKeychainToken = provider.hasKeychainToken()
         clearKeychainToken = false
         apiTokenInput = ""
+        hasStoredTempoKeychainToken = provider.hasTempoKeychainToken()
+        clearTempoKeychainToken = false
+        tempoTokenInput = ""
     }
 
     private func save() {
@@ -118,10 +137,20 @@ struct SettingsView: View {
             tokenOverride = nil
         }
 
+        let tempoTokenOverride: String?
+        if clearTempoKeychainToken {
+            tempoTokenOverride = ""
+        } else if !tempoTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            tempoTokenOverride = tempoTokenInput
+        } else {
+            tempoTokenOverride = nil
+        }
+
         do {
             try provider.saveSettings(
                 StoredSettings(baseURLString: trimmedURL, email: email, boardId: boardId),
-                apiTokenOverride: tokenOverride
+                apiTokenOverride: tokenOverride,
+                tempoTokenOverride: tempoTokenOverride
             )
             onSaved()
             dismiss()

@@ -2,6 +2,7 @@ import Foundation
 import Observation
 
 public enum SidebarTabKind: Sendable, Hashable, Codable {
+    case tempo
     case board(boardId: Int)
     case ticket(key: String)
 }
@@ -31,6 +32,20 @@ public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
         self.systemImage = systemImage
         self.issueTypeName = issueTypeName
         self.isPinned = isPinned
+    }
+
+    public static func tempoTab(
+        title: String = "My Work",
+        subtitle: String? = "Week View"
+    ) -> SidebarTab {
+        SidebarTab(
+            id: "tempo-my-work",
+            kind: .tempo,
+            title: title,
+            subtitle: subtitle,
+            systemImage: "calendar.badge.clock",
+            isPinned: true
+        )
     }
 
     public static func boardTab(
@@ -123,15 +138,29 @@ public final class TabWorkspaceStore {
         self.recentTickets = persistenceStore.loadRecentTickets()
         if let initialTabs {
             self.tabs = initialTabs
-            self.selectedTabID = initialTabs.first?.id
+            self.selectedTabID = initialTabs.first(where: {
+                if case .board = $0.kind { return true }
+                return false
+            })?.id ?? initialTabs.first?.id
         } else if let saved = persistenceStore.loadTabsState(), !saved.tabs.isEmpty {
             var restoredTabs = saved.tabs
+            let hasTempoTab = restoredTabs.contains {
+                if case .tempo = $0.kind { return true }
+                return false
+            }
+            if !hasTempoTab {
+                restoredTabs.insert(SidebarTab.tempoTab(), at: 0)
+            }
             let hasBoardTab = restoredTabs.contains {
                 if case .board = $0.kind { return true }
                 return false
             }
             if !hasBoardTab {
-                restoredTabs.insert(SidebarTab.boardTab(), at: 0)
+                let insertIdx = restoredTabs.firstIndex(where: {
+                    if case .tempo = $0.kind { return false }
+                    return true
+                }) ?? restoredTabs.count
+                restoredTabs.insert(SidebarTab.boardTab(), at: insertIdx)
             }
             self.tabs = restoredTabs
             if let savedSelection = saved.selectedTabID,
@@ -139,12 +168,16 @@ public final class TabWorkspaceStore {
             {
                 self.selectedTabID = savedSelection
             } else {
-                self.selectedTabID = restoredTabs.first?.id
+                self.selectedTabID = restoredTabs.first(where: {
+                    if case .board = $0.kind { return true }
+                    return false
+                })?.id ?? restoredTabs.first?.id
             }
         } else {
-            let defaultTabs = [SidebarTab.boardTab()]
+            let board = SidebarTab.boardTab()
+            let defaultTabs = [SidebarTab.tempoTab(), board]
             self.tabs = defaultTabs
-            self.selectedTabID = defaultTabs.first?.id
+            self.selectedTabID = board.id
         }
         self.isHydrating = false
     }
@@ -159,6 +192,13 @@ public final class TabWorkspaceStore {
     public func select(_ tabID: SidebarTab.ID) {
         guard tabs.contains(where: { $0.id == tabID }) else { return }
         selectedTabID = tabID
+    }
+
+    public var tempoTabs: [SidebarTab] {
+        tabs.filter {
+            if case .tempo = $0.kind { return true }
+            return false
+        }
     }
 
     public var boardTabs: [SidebarTab] {
@@ -341,7 +381,7 @@ public final class TabWorkspaceStore {
         let insertionIndex = max(0, min(clampedDestination - removedBeforeDestination, reorderedTickets.count))
         reorderedTickets.insert(contentsOf: moving, at: insertionIndex)
 
-        let updatedTabs = boardTabs + reorderedTickets
+        let updatedTabs = tempoTabs + boardTabs + reorderedTickets
         guard updatedTabs != tabs else { return }
         tabs = updatedTabs
         persist()

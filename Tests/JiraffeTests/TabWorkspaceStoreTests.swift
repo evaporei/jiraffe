@@ -4,11 +4,15 @@ import Testing
 
 @Suite("TabWorkspaceStore")
 struct TabWorkspaceStoreTests {
-    @Test("Starts with the pinned Platform Core board tab selected")
+    @Test("Starts with pinned Tempo and board tabs with board tab selected")
     @MainActor
     func initializesWithPinnedBoardTab() {
         let store = TabWorkspaceStore(persistenceStore: .disabled)
-        #expect(store.tabs.count == 1)
+        #expect(store.tabs.count == 2)
+        #expect(store.tempoTabs.count == 1)
+        #expect(store.tempoTabs.first?.title == "My Work")
+        #expect(store.tempoTabs.first?.isPinned == true)
+        #expect(store.boardTabs.count == 1)
         #expect(store.selectedTab?.title == "Scrum Board")
         #expect(store.selectedTab?.isPinned == true)
     }
@@ -21,21 +25,25 @@ struct TabWorkspaceStoreTests {
 
         store.syncPrimaryBoardTab(board: board)
 
-        #expect(store.tabs.count == 1)
+        #expect(store.tabs.count == 2)
+        #expect(store.tempoTabs.count == 1)
+        #expect(store.boardTabs.count == 1)
         #expect(store.selectedTab?.id == "board-2042")
         #expect(store.selectedTab?.title == "Platform Team")
         #expect(store.selectedTab?.subtitle == "PLAT")
     }
 
-    @Test("Opens, switches, and closes non-pinned tabs while preserving pinned board tab")
+    @Test("Opens, switches, and closes non-pinned tabs while preserving pinned Tempo and board tabs")
     @MainActor
     func managesDynamicTabs() {
         let store = TabWorkspaceStore(persistenceStore: .disabled)
-        let boardID = store.tabs[0].id
+        let tempoID = store.tempoTabs[0].id
+        let boardID = store.boardTabs[0].id
 
-        // Pinned tab cannot be closed
+        // Pinned tabs cannot be closed
+        store.closeTab(tempoID)
         store.closeTab(boardID)
-        #expect(store.tabs.count == 1)
+        #expect(store.tabs.count == 2)
 
         // Opening a ticket tab selects it and deduplicates repeat opens
         let ticket = Ticket(
@@ -46,18 +54,18 @@ struct TabWorkspaceStoreTests {
             status: TicketStatus(name: "Done", category: .done)
         )
         store.openTicket(ticket)
-        #expect(store.tabs.count == 2)
+        #expect(store.tabs.count == 3)
         #expect(store.ticketTabs.count == 1)
         #expect(store.selectedTabID == "ticket-DEMO-6842")
         #expect(store.canCloseSelectedTab)
 
         // Opening the same ticket again focuses existing tab without duplicating
         store.openTicket(ticket)
-        #expect(store.tabs.count == 2)
+        #expect(store.tabs.count == 3)
 
         // Closing it falls back to the board tab
         store.closeTab("ticket-DEMO-6842")
-        #expect(store.tabs.count == 1)
+        #expect(store.tabs.count == 2)
         #expect(store.ticketTabs.isEmpty)
         #expect(store.selectedTabID == boardID)
         #expect(!store.canCloseSelectedTab)

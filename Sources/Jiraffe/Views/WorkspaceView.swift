@@ -6,6 +6,7 @@ struct WorkspaceView: View {
     @Bindable var tabStore: TabWorkspaceStore
     @Bindable var viewModel: BacklogViewModel
     @Bindable var ticketDetailStore: TicketDetailStore
+    @Bindable var tempoViewModel: TempoViewModel
     @Binding var showSettingsSheet: Bool
     @Binding var showQuickOpen: Bool
     let toastMessage: String?
@@ -78,7 +79,11 @@ struct WorkspaceView: View {
             SettingsView(
                 activeConfig: viewModel.activeConfig,
                 onSaved: {
-                    Task { await viewModel.reloadCredentialsAfterSettingsChange() }
+                    Task {
+                        await viewModel.reloadCredentialsAfterSettingsChange()
+                        let knownTickets = viewModel.snapshot?.sections.flatMap(\.tickets) ?? []
+                        await tempoViewModel.reloadAfterSettingsChange(knownTickets: knownTickets)
+                    }
                 }
             )
         }
@@ -91,12 +96,24 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         List(selection: $tabStore.selectedTabID) {
+            Section("Tempo") {
+                ForEach(tabStore.tempoTabs) { tab in
+                    SidebarTabRowView(
+                        tab: tab,
+                        isSelected: tabStore.selectedTabID == tab.id,
+                        badgeText: tempoViewModel.snapshot?.sidebarBadgeText,
+                        onClose: nil
+                    )
+                    .tag(tab.id)
+                }
+            }
+
             Section("Boards") {
                 ForEach(tabStore.boardTabs) { tab in
                     SidebarTabRowView(
                         tab: tab,
                         isSelected: tabStore.selectedTabID == tab.id,
-                        badgeCount: viewModel.snapshot?.totalIssueCount,
+                        badgeText: viewModel.snapshot.map { "\($0.totalIssueCount)" },
                         onClose: nil
                     )
                     .tag(tab.id)
@@ -108,7 +125,7 @@ struct WorkspaceView: View {
                     SidebarTabRowView(
                         tab: tab,
                         isSelected: tabStore.selectedTabID == tab.id,
-                        badgeCount: nil,
+                        badgeText: nil,
                         onClose: {
                             closeTicketTab(tab)
                         }
@@ -169,6 +186,20 @@ struct WorkspaceView: View {
     @ViewBuilder
     private var detailContent: some View {
         switch tabStore.selectedTab?.kind {
+        case .tempo:
+            TempoWeekView(
+                viewModel: tempoViewModel,
+                knownTickets: viewModel.snapshot?.sections.flatMap(\.tickets) ?? [],
+                baseURL: viewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL,
+                showSettingsSheet: $showSettingsSheet,
+                onOpenTicket: { issue in
+                    tabStore.openTicket(
+                        key: issue.key,
+                        summary: issue.summary,
+                        issueTypeName: issue.issueTypeName
+                    )
+                }
+            )
         case .board:
             BacklogView(
                 viewModel: viewModel,
@@ -249,7 +280,7 @@ struct WorkspaceView: View {
 private struct SidebarTabRowView: View {
     let tab: SidebarTab
     let isSelected: Bool
-    let badgeCount: Int?
+    let badgeText: String?
     let onClose: (() -> Void)?
 
     @Environment(ZoomController.self) private var zoomController
@@ -295,8 +326,8 @@ private struct SidebarTabRowView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Close tab")
-            } else if let badgeCount {
-                Text("\(badgeCount)")
+            } else if let badgeText, !badgeText.isEmpty {
+                Text(badgeText)
                     .font(metrics.font(10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -315,6 +346,10 @@ private struct SidebarTabRowView: View {
     @ViewBuilder
     private var tabIcon: some View {
         switch tab.kind {
+        case .tempo:
+            Image(systemName: tab.systemImage)
+                .font(metrics.font(12.5))
+                .foregroundStyle(.secondary)
         case .board:
             Image(systemName: tab.systemImage)
                 .font(metrics.font(12.5))

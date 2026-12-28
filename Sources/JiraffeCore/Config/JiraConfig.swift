@@ -16,6 +16,7 @@ public struct JiraConfig: Sendable, Equatable {
     public let email: String
     public let boardId: Int
     public let apiToken: String
+    public let tempoApiToken: String?
     public let source: CredentialSource
 
     public init(
@@ -23,12 +24,14 @@ public struct JiraConfig: Sendable, Equatable {
         email: String = JiraConfig.defaultEmail,
         boardId: Int = JiraConfig.defaultBoardId,
         apiToken: String,
+        tempoApiToken: String? = nil,
         source: CredentialSource = .environment
     ) {
         self.baseURL = baseURL
         self.email = email
         self.boardId = boardId
         self.apiToken = apiToken
+        self.tempoApiToken = tempoApiToken
         self.source = source
     }
 
@@ -52,6 +55,11 @@ public struct JiraConfig: Sendable, Equatable {
             return URL(string: "\(base)/jira/software/c/projects/\(projectKey)/boards/\(boardId)/backlog")
         }
         return URL(string: "\(base)/jira/software/boards/\(boardId)/backlog")
+    }
+
+    public var tempoWebURL: URL? {
+        let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: "\(base)/plugins/servlet/ac/io.tempo.jira/tempo-app#!/my-work/week")
     }
 
     /// Requires `https://` with a non-empty host so Basic Auth credentials are never sent in cleartext.

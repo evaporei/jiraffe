@@ -131,6 +131,7 @@ struct JiraffeApp: App {
     @State private var viewModel: BacklogViewModel
     @State private var ticketDetailStore: TicketDetailStore
     @State private var inspectorLayoutStore: InspectorLayoutStore
+    @State private var tempoViewModel: TempoViewModel
     @State private var zoomController = ZoomController()
     @State private var showSettingsSheet = false
     @State private var showQuickOpen = false
@@ -148,11 +149,13 @@ struct JiraffeApp: App {
             _viewModel = State(initialValue: demo.viewModel)
             _ticketDetailStore = State(initialValue: demo.detailStore)
             _inspectorLayoutStore = State(initialValue: demo.inspectorLayoutStore)
+            _tempoViewModel = State(initialValue: demo.tempoViewModel)
         } else {
             _tabStore = State(initialValue: TabWorkspaceStore())
             _viewModel = State(initialValue: BacklogViewModel())
             _ticketDetailStore = State(initialValue: TicketDetailStore())
             _inspectorLayoutStore = State(initialValue: InspectorLayoutStore())
+            _tempoViewModel = State(initialValue: TempoViewModel())
         }
     }
 
@@ -162,6 +165,7 @@ struct JiraffeApp: App {
                 tabStore: tabStore,
                 viewModel: viewModel,
                 ticketDetailStore: ticketDetailStore,
+                tempoViewModel: tempoViewModel,
                 showSettingsSheet: $showSettingsSheet,
                 showQuickOpen: $showQuickOpen,
                 toastMessage: toastMessage,
@@ -282,6 +286,8 @@ struct JiraffeApp: App {
             showQuickOpen = false
         }
         switch tabStore.selectedTab?.kind {
+        case .tempo:
+            break
         case .board:
             boardSearchTrigger = UUID()
         case .ticket:
@@ -298,6 +304,10 @@ struct JiraffeApp: App {
         let confirmation: String
 
         switch tabStore.selectedTab?.kind {
+        case .tempo:
+            let config = JiraConfig(baseURL: baseURL, apiToken: "")
+            urlString = config.tempoWebURL?.absoluteString ?? baseURL.absoluteString
+            confirmation = "Copied Tempo link"
         case .ticket(let key):
             urlString = baseURL.appendingPathComponent("browse").appendingPathComponent(key).absoluteString
             confirmation = "Copied link for \(key)"
@@ -340,6 +350,9 @@ struct JiraffeApp: App {
     @MainActor
     private func refreshActiveTab() async {
         switch tabStore.selectedTab?.kind {
+        case .tempo:
+            let knownTickets = viewModel.snapshot?.sections.flatMap(\.tickets) ?? []
+            await tempoViewModel.refresh(knownTickets: knownTickets)
         case .ticket(let key):
             await ticketDetailStore.refresh(
                 key: key,

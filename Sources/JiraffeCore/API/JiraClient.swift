@@ -546,6 +546,62 @@ public struct JiraClient: Sendable {
         return user
     }
 
+    /// Batch-fetches lightweight issue metadata (key, summary, issue type, status) by numeric Jira issue IDs.
+    public func fetchIssueSummaries(byIDs issueIDs: [Int]) async throws -> [Int: TempoIssueSummary] {
+        let uniqueIDs = Array(Set(issueIDs)).sorted()
+        guard !uniqueIDs.isEmpty else { return [:] }
+
+        var result: [Int: TempoIssueSummary] = [:]
+        let chunkSize = 100
+        var offset = 0
+
+        while offset < uniqueIDs.count {
+            let end = min(offset + chunkSize, uniqueIDs.count)
+            let chunk = uniqueIDs[offset..<end]
+            let jql = "id in (\(chunk.map(String.init).joined(separator: ",")))"
+
+            let data = try await getRawData(
+                path: "/rest/api/3/search/jql",
+                queryItems: [
+                    URLQueryItem(name: "jql", value: jql),
+                    URLQueryItem(name: "maxResults", value: String(chunk.count)),
+                    URLQueryItem(name: "fields", value: "summary,issuetype,status")
+                ]
+            )
+
+            struct SearchResponseDTO: Decodable {
+                struct IssueItem: Decodable {
+                    struct Fields: Decodable {
+                        struct Named: Decodable { let name: String? }
+                        let summary: String?
+                        let issuetype: Named?
+                        let status: Named?
+                    }
+                    let id: String
+                    let key: String
+                    let fields: Fields
+                }
+                let issues: [IssueItem]
+            }
+
+            let decoded = try JSONDecoder().decode(SearchResponseDTO.self, from: data)
+            for item in decoded.issues {
+                guard let numericID = Int(item.id) else { continue }
+                result[numericID] = TempoIssueSummary(
+                    id: numericID,
+                    key: item.key,
+                    summary: item.fields.summary ?? item.key,
+                    issueTypeName: item.fields.issuetype?.name ?? "Task",
+                    statusName: item.fields.status?.name
+                )
+            }
+
+            offset = end
+        }
+
+        return result
+    }
+
     public func addComment(issueKey: String, text: String) async throws -> TicketComment {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         let payload: [String: Any] = [
