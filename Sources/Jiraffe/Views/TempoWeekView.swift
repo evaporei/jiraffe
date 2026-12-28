@@ -559,6 +559,12 @@ struct TempoWeekView: View {
                                 },
                                 onResizeWorklog: { worklog, newStart, newDuration in
                                     resizeWorklog(worklog, startTimeSeconds: newStart, durationSeconds: newDuration)
+                                },
+                                isFavoriteIssue: { key in
+                                    viewModel.isFavoriteIssue(key: key)
+                                },
+                                onToggleFavoriteIssue: { issue in
+                                    viewModel.toggleFavoriteIssue(issue)
                                 }
                             )
                             .frame(maxWidth: .infinity)
@@ -682,6 +688,8 @@ private struct TempoDayGridColumn: View {
     let onDeleteWorklog: (TempoWorklog) -> Void
     let onEditWorklog: (TempoWorklog) -> Void
     let onResizeWorklog: (TempoWorklog, Int, Int) -> Void
+    let isFavoriteIssue: (String) -> Bool
+    let onToggleFavoriteIssue: (TempoIssueSummary) -> Void
 
     @Environment(ZoomController.self) private var zoomController
     @State private var hoveredQuarterSeconds: Int?
@@ -873,8 +881,14 @@ private struct TempoDayGridColumn: View {
                                 liveResizeRangeText: liveResize.map {
                                     "\(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.start)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.end))"
                                 },
+                                isFavorite: isFavoriteIssue(worklog.displayKey),
                                 isPopoverPresented: popoverBinding,
                                 onOpenTicket: onOpenTicket,
+                                onToggleFavorite: {
+                                    if let issue = worklog.issue {
+                                        onToggleFavoriteIssue(issue)
+                                    }
+                                },
                                 onEdit: { onEditWorklog(worklog) },
                                 onDelete: { onDeleteWorklog(worklog) },
                                 onResizeChanged: { edge, pointerY in
@@ -1036,8 +1050,10 @@ private struct TempoWorklogCardView: View {
     let columnCoordinateSpaceName: String
     let liveResizeDurationSeconds: Int?
     let liveResizeRangeText: String?
+    let isFavorite: Bool
     @Binding var isPopoverPresented: Bool
     let onOpenTicket: (TempoIssueSummary) -> Void
+    let onToggleFavorite: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
     let onResizeChanged: (WorklogResizeEdge, CGFloat) -> Void
@@ -1176,6 +1192,9 @@ private struct TempoWorklogCardView: View {
                 Divider()
             }
             if let issue = worklog.issue {
+                Button(isFavorite ? "Remove from Favorites" : "Add to Favorites") {
+                    onToggleFavorite()
+                }
                 Button("Open \(issue.key) in Tab") {
                     onOpenTicket(issue)
                 }

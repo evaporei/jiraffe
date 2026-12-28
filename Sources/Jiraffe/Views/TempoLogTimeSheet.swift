@@ -84,26 +84,46 @@ struct TempoLogTimeSheet: View {
         min(86_400, startTimeSeconds + durationSeconds)
     }
 
-    private var localCandidates: [TempoIssueSummary] {
-        let all = viewModel.candidateIssues(knownTickets: knownTickets)
-        let q = issueQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty {
-            return Array(all.prefix(8))
-        }
+    private var trimmedQuery: String {
+        issueQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var matchingFavorites: [TempoIssueSummary] {
+        let all = viewModel.favoriteIssues
+        let q = trimmedQuery.lowercased()
+        if q.isEmpty { return all }
         return all.filter {
             $0.key.lowercased().contains(q) || $0.summary.lowercased().contains(q)
         }
     }
 
-    private var mergedCandidates: [TempoIssueSummary] {
-        var seen = Set<String>()
+    private var nonFavoriteCandidates: [TempoIssueSummary] {
+        let favKeys = Set(viewModel.favoriteIssues.map { $0.key.uppercased() })
+        let allLocal = viewModel.candidateIssues(knownTickets: knownTickets)
+        let q = trimmedQuery.lowercased()
+
+        var seen = favKeys
         var combined: [TempoIssueSummary] = []
-        for item in localCandidates + remoteResults {
+
+        let filteredLocal: [TempoIssueSummary]
+        if q.isEmpty {
+            filteredLocal = allLocal
+        } else {
+            filteredLocal = allLocal.filter {
+                $0.key.lowercased().contains(q) || $0.summary.lowercased().contains(q)
+            }
+        }
+
+        for item in filteredLocal + remoteResults {
             if seen.insert(item.key.uppercased()).inserted {
                 combined.append(item)
             }
         }
-        return Array(combined.prefix(10))
+        return Array(combined.prefix(q.isEmpty ? 8 : 10))
+    }
+
+    private var firstSelectableCandidate: TempoIssueSummary? {
+        matchingFavorites.first ?? nonFavoriteCandidates.first
     }
 
     private var parsedDurationSeconds: Int? {
@@ -153,6 +173,17 @@ struct TempoLogTimeSheet: View {
                                 .lineLimit(2)
                         }
                         Spacer(minLength: 6)
+                        let isFav = viewModel.isFavoriteIssue(key: issue.key)
+                        Button {
+                            viewModel.toggleFavoriteIssue(issue)
+                        } label: {
+                            Image(systemName: isFav ? "star.fill" : "star")
+                                .font(.callout)
+                                .foregroundStyle(isFav ? Color.yellow : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(isFav ? "Remove from Favorites" : "Add to Favorites")
+
                         if !isEditing {
                             Button {
                                 selectedIssue = nil
@@ -191,7 +222,7 @@ struct TempoLogTimeSheet: View {
                                     scheduleRemoteSearch(for: newValue)
                                 }
                                 .onSubmit {
-                                    if let first = mergedCandidates.first {
+                                    if let first = firstSelectableCandidate {
                                         selectIssue(first)
                                     }
                                 }
@@ -226,40 +257,48 @@ struct TempoLogTimeSheet: View {
                                 )
                         )
 
-                        if !mergedCandidates.isEmpty {
+                        if !matchingFavorites.isEmpty || !nonFavoriteCandidates.isEmpty {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(mergedCandidates, id: \.key) { item in
-                                        Button {
-                                            selectIssue(item)
-                                        } label: {
-                                            HStack(spacing: 7) {
-                                                IssueTypeIconView(
-                                                    issueTypeName: item.issueTypeName,
-                                                    size: 13,
-                                                    showsHoverTooltip: false
-                                                )
-                                                Text(item.key)
-                                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                                    .foregroundStyle(.secondary)
-                                                    .fixedSize()
-                                                Text(item.summary)
-                                                    .font(.callout)
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                    .truncationMode(.tail)
-                                                Spacer(minLength: 0)
-                                            }
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 5)
-                                            .contentShape(Rectangle())
+                                    if !matchingFavorites.isEmpty {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "star.fill")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.yellow)
+                                            Text("Favorites")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.secondary)
                                         }
-                                        .buttonStyle(IssueCandidateRowStyle())
+                                        .padding(.horizontal, 8)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, 2)
+
+                                        ForEach(matchingFavorites, id: \.key) { item in
+                                            candidateRow(item, isFavorite: true)
+                                        }
+                                    }
+
+                                    if !nonFavoriteCandidates.isEmpty {
+                                        if !matchingFavorites.isEmpty {
+                                            Divider()
+                                                .padding(.vertical, 4)
+                                                .padding(.horizontal, 6)
+                                        }
+                                        Text(trimmedQuery.isEmpty ? "Recent & Board" : "Search Results")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.top, matchingFavorites.isEmpty ? 4 : 0)
+                                            .padding(.bottom, 2)
+
+                                        ForEach(nonFavoriteCandidates, id: \.key) { item in
+                                            candidateRow(item, isFavorite: false)
+                                        }
                                     }
                                 }
                                 .padding(4)
                             }
-                            .frame(maxHeight: 155)
+                            .frame(maxHeight: 185)
                             .background(
                                 Color(nsColor: .controlBackgroundColor),
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -268,7 +307,7 @@ struct TempoLogTimeSheet: View {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
                             )
-                        } else if !issueQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSearchingIssues {
+                        } else if !trimmedQuery.isEmpty && !isSearchingIssues {
                             Text("No matching Jira issues found.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -473,6 +512,49 @@ struct TempoLogTimeSheet: View {
         let rawEnd = startTimeSeconds + durationSeconds
         let snapped = ((rawEnd + 450) / 900) * 900
         return max(snappedStartSlot + 900, min(86_400, snapped))
+    }
+
+    @ViewBuilder
+    private func candidateRow(_ item: TempoIssueSummary, isFavorite: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                selectIssue(item)
+            } label: {
+                HStack(spacing: 7) {
+                    IssueTypeIconView(
+                        issueTypeName: item.issueTypeName,
+                        size: 13,
+                        showsHoverTooltip: false
+                    )
+                    Text(item.key)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    Text(item.summary)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(IssueCandidateRowStyle())
+
+            Button {
+                viewModel.toggleFavoriteIssue(item)
+            } label: {
+                Image(systemName: isFavorite ? "star.fill" : "star")
+                    .font(.system(size: 11))
+                    .foregroundStyle(isFavorite ? Color.yellow : Color.secondary.opacity(0.65))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isFavorite ? "Remove from Favorites" : "Star as Favorite")
+        }
     }
 
     private func selectIssue(_ issue: TempoIssueSummary) {

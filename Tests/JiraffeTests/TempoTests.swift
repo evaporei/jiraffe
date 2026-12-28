@@ -739,6 +739,38 @@ struct TempoTests {
             #expect(vm.displayDays[0].worklogs.first?.timeSpentSeconds == 7200)
         }
     }
+
+    @Test("Toggles and persists starred Tempo favorite issues across launches")
+    @MainActor
+    func togglesAndPersistsFavoriteIssues() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tempo-favs-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+        let vm = TempoViewModel(persistenceStore: persistence)
+
+        let syncIssue = TempoIssueSummary(id: 895, key: "DEMO-895", summary: "[Technical Sync] Weekly", issueTypeName: "Task")
+        let bugIssue = TempoIssueSummary(id: 410, key: "DEMO-410", summary: "Retry bug", issueTypeName: "Bug")
+
+        #expect(vm.favoriteIssues.isEmpty)
+        vm.toggleFavoriteIssue(syncIssue)
+        vm.toggleFavoriteIssue(bugIssue)
+        #expect(vm.isFavoriteIssue(key: "demo-895"))
+        #expect(vm.favoriteIssues.map(\.key) == ["DEMO-895", "DEMO-410"])
+
+        // Reload from persistence
+        let reloaded = TempoViewModel(persistenceStore: persistence)
+        #expect(reloaded.favoriteIssues.map(\.key) == ["DEMO-895", "DEMO-410"])
+
+        // Unstar removes and persists
+        reloaded.toggleFavoriteIssue(syncIssue)
+        #expect(!reloaded.isFavoriteIssue(key: "DEMO-895"))
+        #expect(reloaded.favoriteIssues.map(\.key) == ["DEMO-410"])
+
+        let reloadedAgain = TempoViewModel(persistenceStore: persistence)
+        #expect(reloadedAgain.favoriteIssues.map(\.key) == ["DEMO-410"])
+    }
 }
 
 private final class InMemoryTempoKeychain: KeychainTokenStore, @unchecked Sendable {

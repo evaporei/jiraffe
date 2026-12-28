@@ -149,6 +149,16 @@ public struct PersistenceStore: Sendable {
         save(events, filename: "ticket-activity.json")
     }
 
+    // MARK: - Tempo Favorite Issues
+
+    public func loadTempoFavorites() -> [TempoIssueSummary] {
+        load([TempoIssueSummary].self, filename: "tempo-favorites.json") ?? []
+    }
+
+    public func saveTempoFavorites(_ favorites: [TempoIssueSummary]) {
+        save(favorites, filename: "tempo-favorites.json")
+    }
+
     // MARK: - File I/O
 
     private func load<T: Decodable>(_ type: T.Type, filename: String) -> T? {

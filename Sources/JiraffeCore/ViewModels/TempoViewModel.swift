@@ -13,6 +13,7 @@ public final class TempoViewModel {
     public private(set) var isLoadingSuggestions = false
     public private(set) var errorMessage: String?
     public private(set) var isMissingTempoToken = false
+    public private(set) var favoriteIssues: [TempoIssueSummary]
     public var showSuggestions = true
 
     private let credentialProvider: CredentialProvider
@@ -39,6 +40,7 @@ public final class TempoViewModel {
         self.transport = transport
         self.demoMode = demoSnapshot != nil
         self.localActivityEvents = demoSnapshot == nil ? persistenceStore.loadTicketActivity() : []
+        self.favoriteIssues = demoSnapshot == nil ? persistenceStore.loadTempoFavorites() : []
         if let demoSnapshot {
             self.snapshot = demoSnapshot
             self.weekCache[demoSnapshot.weekStart] = demoSnapshot
@@ -102,6 +104,36 @@ public final class TempoViewModel {
 
     public var hasSuggestionsInCurrentWeek: Bool {
         displayDays.contains { !$0.suggestions.isEmpty }
+    }
+
+    public func isFavoriteIssue(key: String) -> Bool {
+        let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !normalized.isEmpty else { return false }
+        return favoriteIssues.contains { $0.key.caseInsensitiveCompare(normalized) == .orderedSame }
+    }
+
+    public func toggleFavoriteIssue(_ issue: TempoIssueSummary) {
+        let normalizedKey = issue.key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !normalizedKey.isEmpty else { return }
+
+        if let existingIndex = favoriteIssues.firstIndex(where: {
+            $0.key.caseInsensitiveCompare(normalizedKey) == .orderedSame
+        }) {
+            favoriteIssues.remove(at: existingIndex)
+        } else {
+            let normalized = TempoIssueSummary(
+                id: issue.id,
+                key: normalizedKey,
+                summary: issue.summary,
+                issueTypeName: issue.issueTypeName,
+                statusName: issue.statusName
+            )
+            favoriteIssues.append(normalized)
+        }
+
+        if !demoMode {
+            persistenceStore.saveTempoFavorites(favoriteIssues)
+        }
     }
 
     /// Records a local Jira ticket interaction inside Jiraffe (opening/viewing a ticket,
@@ -351,6 +383,14 @@ public final class TempoViewModel {
         }
 
         cachedIssuesByID[resolvedIssue.id] = resolvedIssue
+        if let favIdx = favoriteIssues.firstIndex(where: {
+            $0.key.caseInsensitiveCompare(resolvedIssue.key) == .orderedSame
+        }), favoriteIssues[favIdx] != resolvedIssue {
+            favoriteIssues[favIdx] = resolvedIssue
+            if !demoMode {
+                persistenceStore.saveTempoFavorites(favoriteIssues)
+            }
+        }
 
         let rawCreated = try await tempoClient.createWorklog(
             authorAccountId: accountId,
