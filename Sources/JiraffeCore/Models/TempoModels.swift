@@ -113,6 +113,114 @@ public struct TempoDaySchedule: Sendable, Equatable, Codable {
     }
 }
 
+public enum TempoActivityEventKind: String, Sendable, Equatable, Hashable, Codable {
+    case viewed
+    case edited
+    case commented
+    case created
+
+    public var displayVerb: String {
+        switch self {
+        case .viewed: return "Viewed in Jiraffe"
+        case .edited: return "Edited in Jira"
+        case .commented: return "Commented"
+        case .created: return "Created"
+        }
+    }
+}
+
+public struct TempoActivityEvent: Sendable, Identifiable, Equatable, Codable {
+    public let id: String
+    public let issueKey: String
+    public let issueId: Int?
+    public let summary: String
+    public let issueTypeName: String
+    public let timestamp: Date
+    public let kind: TempoActivityEventKind
+    public let detail: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        issueKey: String,
+        issueId: Int? = nil,
+        summary: String,
+        issueTypeName: String = "Task",
+        timestamp: Date,
+        kind: TempoActivityEventKind,
+        detail: String? = nil
+    ) {
+        self.id = id
+        self.issueKey = issueKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        self.issueId = issueId
+        self.summary = summary
+        self.issueTypeName = issueTypeName
+        self.timestamp = timestamp
+        self.kind = kind
+        self.detail = detail
+    }
+}
+
+public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
+    public let id: String
+    public let issue: TempoIssueSummary
+    public let startDate: String
+    /// Wall-clock start time in seconds from midnight (`0..<86400`), snapped to 15m increments.
+    public let startTimeSeconds: Int
+    public let durationSeconds: Int
+    public let events: [TempoActivityEvent]
+
+    public init(
+        id: String,
+        issue: TempoIssueSummary,
+        startDate: String,
+        startTimeSeconds: Int,
+        durationSeconds: Int,
+        events: [TempoActivityEvent] = []
+    ) {
+        self.id = id
+        self.issue = issue
+        self.startDate = startDate
+        self.startTimeSeconds = max(0, min(86_399, startTimeSeconds))
+        self.durationSeconds = max(900, durationSeconds)
+        self.events = events
+    }
+
+    public var endTimeSeconds: Int {
+        min(86_400, startTimeSeconds + durationSeconds)
+    }
+
+    public var displayKey: String {
+        issue.key
+    }
+
+    public var displayTitle: String {
+        issue.summary.isEmpty ? issue.key : issue.summary
+    }
+
+    public var issueTypeName: String {
+        issue.issueTypeName
+    }
+
+    public var formattedDuration: String {
+        TempoDurationFormatter.format(seconds: durationSeconds)
+    }
+
+    public var formattedTimeRange: String {
+        "\(TempoDurationFormatter.formatClock(secondsFromMidnight: startTimeSeconds)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: endTimeSeconds))"
+    }
+
+    public var reasonSummary: String {
+        var seen: [String] = []
+        for event in events {
+            let label = (event.detail?.isEmpty == false) ? event.detail! : event.kind.displayVerb
+            if !seen.contains(label) {
+                seen.append(label)
+            }
+        }
+        return seen.isEmpty ? "Jira activity" : seen.prefix(3).joined(separator: " · ")
+    }
+}
+
 public struct TempoDayColumn: Sendable, Identifiable, Equatable, Codable {
     public var id: String { dateKey }
     public let dateKey: String
@@ -120,23 +228,30 @@ public struct TempoDayColumn: Sendable, Identifiable, Equatable, Codable {
     public let requiredSeconds: Int
     public let dayType: String
     public let worklogs: [TempoWorklog]
+    public let suggestions: [TempoSuggestion]
 
     public init(
         dateKey: String,
         date: Date,
         requiredSeconds: Int,
         dayType: String = "WORKING_DAY",
-        worklogs: [TempoWorklog]
+        worklogs: [TempoWorklog],
+        suggestions: [TempoSuggestion] = []
     ) {
         self.dateKey = dateKey
         self.date = date
         self.requiredSeconds = max(0, requiredSeconds)
         self.dayType = dayType
         self.worklogs = worklogs
+        self.suggestions = suggestions
     }
 
     public var loggedSeconds: Int {
         worklogs.reduce(0) { $0 + $1.timeSpentSeconds }
+    }
+
+    public var suggestedSeconds: Int {
+        suggestions.reduce(0) { $0 + $1.durationSeconds }
     }
 
     public var isNonWorkingDay: Bool {
@@ -177,14 +292,61 @@ public struct TempoWeekSnapshot: Sendable, Equatable, Codable {
         days.reduce(0) { $0 + $1.requiredSeconds }
     }
 
+    public var totalSuggestedSeconds: Int {
+        days.reduce(0) { $0 + $1.suggestedSeconds }
+    }
+
     public var totalWorklogCount: Int {
         days.reduce(0) { $0 + $1.worklogs.count }
+    }
+
+    public var totalSuggestionCount: Int {
+        days.reduce(0) { $0 + $1.suggestions.count }
     }
 
     public var sidebarBadgeText: String {
         let logged = TempoDurationFormatter.format(seconds: totalLoggedSeconds)
         let required = TempoDurationFormatter.format(seconds: totalRequiredSeconds)
         return "\(logged)/\(required)"
+    }
+}
+
+public enum TempoCalendarEntry: Sendable, Identifiable, Equatable {
+    case worklog(TempoWorklog)
+    case suggestion(TempoSuggestion)
+
+    public var id: String {
+        switch self {
+        case .worklog(let w): return "w-\(w.id)"
+        case .suggestion(let s): return "s-\(s.id)"
+        }
+    }
+
+    public var startTimeSeconds: Int {
+        switch self {
+        case .worklog(let w): return w.startTimeSeconds
+        case .suggestion(let s): return s.startTimeSeconds
+        }
+    }
+
+    public var durationSeconds: Int {
+        switch self {
+        case .worklog(let w): return w.timeSpentSeconds
+        case .suggestion(let s): return s.durationSeconds
+        }
+    }
+}
+
+public struct TempoPositionedEntry: Sendable, Identifiable, Equatable {
+    public var id: String { entry.id }
+    public let entry: TempoCalendarEntry
+    public let columnIndex: Int
+    public let columnCount: Int
+
+    public init(entry: TempoCalendarEntry, columnIndex: Int, columnCount: Int) {
+        self.entry = entry
+        self.columnIndex = columnIndex
+        self.columnCount = max(1, columnCount)
     }
 }
 
@@ -305,25 +467,38 @@ public enum TempoWeekMath {
 
     /// Assigns non-overlapping horizontal columns to worklogs in a day so overlapping entries sit side-by-side.
     public static func layoutWorklogs(_ worklogs: [TempoWorklog], minimumVisualSeconds: Int = 900) -> [TempoPositionedWorklog] {
-        guard !worklogs.isEmpty else { return [] }
+        let entries = worklogs.map { TempoCalendarEntry.worklog($0) }
+        return layoutEntries(entries, minimumVisualSeconds: minimumVisualSeconds).compactMap { positioned in
+            guard case .worklog(let worklog) = positioned.entry else { return nil }
+            return TempoPositionedWorklog(
+                worklog: worklog,
+                columnIndex: positioned.columnIndex,
+                columnCount: positioned.columnCount
+            )
+        }
+    }
 
-        let sorted = worklogs.sorted { lhs, rhs in
+    /// Assigns non-overlapping horizontal columns to mixed worklogs and suggestion cards in a single day.
+    public static func layoutEntries(_ entries: [TempoCalendarEntry], minimumVisualSeconds: Int = 900) -> [TempoPositionedEntry] {
+        guard !entries.isEmpty else { return [] }
+
+        let sorted = entries.sorted { lhs, rhs in
             if lhs.startTimeSeconds != rhs.startTimeSeconds {
                 return lhs.startTimeSeconds < rhs.startTimeSeconds
             }
-            if lhs.timeSpentSeconds != rhs.timeSpentSeconds {
-                return lhs.timeSpentSeconds > rhs.timeSpentSeconds
+            if lhs.durationSeconds != rhs.durationSeconds {
+                return lhs.durationSeconds > rhs.durationSeconds
             }
             return lhs.id < rhs.id
         }
 
         // Partition into connected overlap clusters
-        var clusters: [[TempoWorklog]] = []
-        var currentCluster: [TempoWorklog] = []
+        var clusters: [[TempoCalendarEntry]] = []
+        var currentCluster: [TempoCalendarEntry] = []
         var clusterMaxEnd = 0
 
         for item in sorted {
-            let visualEnd = item.startTimeSeconds + max(item.timeSpentSeconds, minimumVisualSeconds)
+            let visualEnd = item.startTimeSeconds + max(item.durationSeconds, minimumVisualSeconds)
             if currentCluster.isEmpty {
                 currentCluster = [item]
                 clusterMaxEnd = visualEnd
@@ -340,13 +515,13 @@ public enum TempoWeekMath {
             clusters.append(currentCluster)
         }
 
-        var positioned: [TempoPositionedWorklog] = []
+        var positioned: [TempoPositionedEntry] = []
         for cluster in clusters {
             var columnEndTimes: [Int] = []
-            var assigned: [(TempoWorklog, Int)] = []
+            var assigned: [(TempoCalendarEntry, Int)] = []
 
             for item in cluster {
-                let visualEnd = item.startTimeSeconds + max(item.timeSpentSeconds, minimumVisualSeconds)
+                let visualEnd = item.startTimeSeconds + max(item.durationSeconds, minimumVisualSeconds)
                 if let colIdx = columnEndTimes.firstIndex(where: { $0 <= item.startTimeSeconds }) {
                     columnEndTimes[colIdx] = visualEnd
                     assigned.append((item, colIdx))
@@ -360,8 +535,8 @@ public enum TempoWeekMath {
             let totalColumns = max(1, columnEndTimes.count)
             for (item, colIdx) in assigned {
                 positioned.append(
-                    TempoPositionedWorklog(
-                        worklog: item,
+                    TempoPositionedEntry(
+                        entry: item,
                         columnIndex: colIdx,
                         columnCount: totalColumns
                     )
@@ -370,5 +545,122 @@ public enum TempoWeekMath {
         }
 
         return positioned
+    }
+}
+
+public enum TempoSuggestionBuilder {
+    /// Clusters raw Jira/Jiraffe activity events into Tempo-style 15m-aligned suggestion blocks,
+    /// suppressing suggestions already covered by a logged Tempo worklog for the same issue on that day.
+    public static func buildSuggestions(
+        from events: [TempoActivityEvent],
+        loggedWorklogs: [TempoWorklog],
+        weekDateKeys: Set<String>,
+        calendar: Calendar = TempoWeekMath.isoCalendar,
+        clusterGapSeconds: TimeInterval = 3600,
+        maxSessionSeconds: Int = 4 * 3600
+    ) -> [String: [TempoSuggestion]] {
+        struct DayIssueKey: Hashable {
+            let dateKey: String
+            let issueKey: String
+        }
+
+        var grouped: [DayIssueKey: [TempoActivityEvent]] = [:]
+        for event in events {
+            let dateKey = TempoWeekMath.dateKey(for: event.timestamp, calendar: calendar)
+            guard weekDateKeys.contains(dateKey) else { continue }
+            let normalizedKey = event.issueKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard !normalizedKey.isEmpty else { continue }
+            grouped[DayIssueKey(dateKey: dateKey, issueKey: normalizedKey), default: []].append(event)
+        }
+
+        let worklogsByDate = Dictionary(grouping: loggedWorklogs, by: \.startDate)
+        var suggestionsByDate: [String: [TempoSuggestion]] = [:]
+
+        for (groupKey, groupEvents) in grouped {
+            let sortedEvents = groupEvents.sorted { $0.timestamp < $1.timestamp }
+            var clusters: [[TempoActivityEvent]] = []
+            for event in sortedEvents {
+                if var lastCluster = clusters.last,
+                   let lastEvent = lastCluster.last,
+                   event.timestamp.timeIntervalSince(lastEvent.timestamp) <= clusterGapSeconds
+                {
+                    lastCluster.append(event)
+                    clusters[clusters.count - 1] = lastCluster
+                } else {
+                    clusters.append([event])
+                }
+            }
+
+            let dayWorklogs = worklogsByDate[groupKey.dateKey] ?? []
+
+            for cluster in clusters {
+                guard let first = cluster.first, let last = cluster.last else { continue }
+                let firstSecs = secondsSinceMidnight(for: first.timestamp, calendar: calendar)
+                let lastSecs = secondsSinceMidnight(for: last.timestamp, calendar: calendar)
+
+                // Snap start down to the nearest 15-minute mark (matching Tempo's 15m grid)
+                let snappedStart = (firstSecs / 900) * 900
+                let rawSpan = max(0, lastSecs - snappedStart)
+                let snappedDuration: Int
+                if rawSpan <= 900 {
+                    snappedDuration = 900
+                } else {
+                    let blocks = (rawSpan + 899) / 900
+                    snappedDuration = min(maxSessionSeconds, max(900, blocks * 900))
+                }
+                let boundedDuration = max(900, min(snappedDuration, max(900, 86_400 - snappedStart)))
+                let endSecs = min(86_400, snappedStart + boundedDuration)
+
+                let bestIssueId = cluster.compactMap(\.issueId).first ?? 0
+                let bestSummary = cluster.last(where: { !$0.summary.isEmpty && $0.summary != $0.issueKey })?.summary
+                    ?? first.summary
+                let bestIssueType = cluster.last(where: { $0.issueTypeName != "Task" })?.issueTypeName
+                    ?? first.issueTypeName
+
+                // Suppress if the user already logged time for this same issue on the same day
+                // overlapping (or within 30 minutes of) this activity burst.
+                let alreadyLogged = dayWorklogs.contains { wl in
+                    let sameIssue = (wl.issue?.key.caseInsensitiveCompare(groupKey.issueKey) == .orderedSame)
+                        || (bestIssueId > 0 && wl.issueId == bestIssueId)
+                    guard sameIssue else { return false }
+                    let wlStart = wl.startTimeSeconds - 1800
+                    let wlEnd = wl.endTimeSeconds + 1800
+                    return snappedStart < wlEnd && endSecs > wlStart
+                }
+                if alreadyLogged { continue }
+
+                let issueSummary = TempoIssueSummary(
+                    id: bestIssueId,
+                    key: groupKey.issueKey,
+                    summary: bestSummary,
+                    issueTypeName: bestIssueType
+                )
+                let suggestion = TempoSuggestion(
+                    id: "\(groupKey.dateKey)-\(groupKey.issueKey)-\(snappedStart)",
+                    issue: issueSummary,
+                    startDate: groupKey.dateKey,
+                    startTimeSeconds: snappedStart,
+                    durationSeconds: boundedDuration,
+                    events: cluster
+                )
+                suggestionsByDate[groupKey.dateKey, default: []].append(suggestion)
+            }
+        }
+
+        for key in suggestionsByDate.keys {
+            suggestionsByDate[key]?.sort { lhs, rhs in
+                if lhs.startTimeSeconds != rhs.startTimeSeconds {
+                    return lhs.startTimeSeconds < rhs.startTimeSeconds
+                }
+                return lhs.displayKey < rhs.displayKey
+            }
+        }
+
+        return suggestionsByDate
+    }
+
+    private static func secondsSinceMidnight(for date: Date, calendar: Calendar) -> Int {
+        let comps = calendar.dateComponents([.hour, .minute, .second], from: date)
+        return (comps.hour ?? 0) * 3600 + (comps.minute ?? 0) * 60 + (comps.second ?? 0)
     }
 }

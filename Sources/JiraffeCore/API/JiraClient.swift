@@ -602,6 +602,161 @@ public struct JiraClient: Sendable {
         return result
     }
 
+    /// Fetches Jira activity events (created issues, changelog edits/transitions, and comments)
+    /// authored by `accountId` during `[startDate, endDate]` (`YYYY-MM-DD`) to power Tempo suggestions.
+    public func fetchUserActivityEvents(
+        accountId: String,
+        from startDate: String,
+        to endDate: String,
+        calendar: Calendar = TempoWeekMath.isoCalendar
+    ) async throws -> [TempoActivityEvent] {
+        let escapedAccount = accountId
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let jql = "updated >= \"\(startDate)\" AND (assignee = currentUser() OR reporter = currentUser() OR creator = currentUser() OR issuekey in issueHistory() OR issuekey in updatedBy(\"\(escapedAccount)\")) ORDER BY updated DESC"
+
+        let data = try await getRawData(
+            path: "/rest/api/3/search/jql",
+            queryItems: [
+                URLQueryItem(name: "jql", value: jql),
+                URLQueryItem(name: "maxResults", value: "50"),
+                URLQueryItem(name: "fields", value: "summary,issuetype,status,created,creator,comment"),
+                URLQueryItem(name: "expand", value: "changelog")
+            ]
+        )
+
+        struct ActivitySearchDTO: Decodable {
+            struct IssueDTO: Decodable {
+                struct UserRef: Decodable { let accountId: String? }
+                struct Named: Decodable { let name: String? }
+                struct CommentItem: Decodable {
+                    let id: String?
+                    let author: UserRef?
+                    let created: String?
+                    let updated: String?
+                }
+                struct CommentPage: Decodable { let comments: [CommentItem]? }
+                struct Fields: Decodable {
+                    let summary: String?
+                    let issuetype: Named?
+                    let created: String?
+                    let creator: UserRef?
+                    let comment: CommentPage?
+                }
+                struct ChangelogItem: Decodable {
+                    let field: String?
+                }
+                struct ChangelogHistory: Decodable {
+                    let id: String?
+                    let author: UserRef?
+                    let created: String?
+                    let items: [ChangelogItem]?
+                }
+                struct Changelog: Decodable {
+                    let histories: [ChangelogHistory]?
+                }
+
+                let id: String
+                let key: String
+                let fields: Fields
+                let changelog: Changelog?
+            }
+
+            let issues: [IssueDTO]
+        }
+
+        let decoded = try JSONDecoder().decode(ActivitySearchDTO.self, from: data)
+        var events: [TempoActivityEvent] = []
+
+        func isWithinRange(_ date: Date) -> Bool {
+            let key = TempoWeekMath.dateKey(for: date, calendar: calendar)
+            return key >= startDate && key <= endDate
+        }
+
+        for issue in decoded.issues {
+            let numericID = Int(issue.id)
+            let summary = issue.fields.summary ?? issue.key
+            let issueType = issue.fields.issuetype?.name ?? "Task"
+
+            // 1. Issue creation by current user
+            if issue.fields.creator?.accountId == accountId,
+               let createdStr = issue.fields.created,
+               let createdDate = JiraDateParser.parse(createdStr),
+               isWithinRange(createdDate)
+            {
+                events.append(
+                    TempoActivityEvent(
+                        id: "jira-created-\(issue.key)-\(Int(createdDate.timeIntervalSince1970))",
+                        issueKey: issue.key,
+                        issueId: numericID,
+                        summary: summary,
+                        issueTypeName: issueType,
+                        timestamp: createdDate,
+                        kind: .created,
+                        detail: "Created ticket"
+                    )
+                )
+            }
+
+            // 2. Changelog edits / status transitions by current user
+            for history in issue.changelog?.histories ?? [] {
+                guard history.author?.accountId == accountId,
+                      let createdStr = history.created,
+                      let ts = JiraDateParser.parse(createdStr),
+                      isWithinRange(ts)
+                else { continue }
+
+                let fieldNames = Array(
+                    Set((history.items ?? []).compactMap { $0.field?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                ).sorted()
+                let detail: String
+                if fieldNames.isEmpty {
+                    detail = "Updated ticket"
+                } else {
+                    let formatted = fieldNames.prefix(2).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: ", ")
+                    detail = "Updated \(formatted)"
+                }
+
+                events.append(
+                    TempoActivityEvent(
+                        id: "jira-change-\(issue.key)-\(history.id ?? String(Int(ts.timeIntervalSince1970)))",
+                        issueKey: issue.key,
+                        issueId: numericID,
+                        summary: summary,
+                        issueTypeName: issueType,
+                        timestamp: ts,
+                        kind: .edited,
+                        detail: detail
+                    )
+                )
+            }
+
+            // 3. Comments authored by current user
+            for comment in issue.fields.comment?.comments ?? [] {
+                guard comment.author?.accountId == accountId else { continue }
+                if let createdStr = comment.created,
+                   let createdDate = JiraDateParser.parse(createdStr),
+                   isWithinRange(createdDate)
+                {
+                    events.append(
+                        TempoActivityEvent(
+                            id: "jira-comment-\(issue.key)-\(comment.id ?? String(Int(createdDate.timeIntervalSince1970)))",
+                            issueKey: issue.key,
+                            issueId: numericID,
+                            summary: summary,
+                            issueTypeName: issueType,
+                            timestamp: createdDate,
+                            kind: .commented,
+                            detail: "Commented on ticket"
+                        )
+                    )
+                }
+            }
+        }
+
+        return events
+    }
+
     public func addComment(issueKey: String, text: String) async throws -> TicketComment {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         let payload: [String: Any] = [

@@ -92,6 +92,21 @@ struct WorkspaceView: View {
                 tabStore.syncPrimaryBoardTab(board: board)
             }
         }
+        .onChange(of: tabStore.selectedTabID) { _, newTabID in
+            guard let newTabID,
+                  let tab = tabStore.tabs.first(where: { $0.id == newTabID }),
+                  case .ticket(let key) = tab.kind
+            else { return }
+            let cached = ticketDetailStore.entry(for: key)
+            let issueId = (cached.detail?.id ?? cached.preview?.id).flatMap(Int.init)
+            tempoViewModel.recordTicketActivity(
+                key: key,
+                issueId: issueId,
+                summary: cached.detail?.summary ?? cached.preview?.summary ?? tab.subtitle,
+                issueTypeName: cached.detail?.issueTypeName ?? cached.preview?.issueTypeName ?? tab.issueTypeName ?? "Task",
+                kind: .viewed
+            )
+        }
     }
 
     private var sidebar: some View {
@@ -240,6 +255,13 @@ struct WorkspaceView: View {
                 },
                 onDetailLoaded: { detail in
                     tabStore.updateTicketTab(from: detail)
+                    tempoViewModel.recordTicketActivity(
+                        key: detail.key,
+                        issueId: Int(detail.id),
+                        summary: detail.summary,
+                        issueTypeName: detail.issueTypeName,
+                        kind: .viewed
+                    )
                 },
                 onCloseTab: {
                     tabStore.closeTab("ticket-\(key)")
@@ -258,6 +280,13 @@ struct WorkspaceView: View {
 
     private func openTicket(_ ticket: Ticket, commentID: String? = nil) {
         ticketDetailStore.seedPreview(ticket)
+        tempoViewModel.recordTicketActivity(
+            key: ticket.key,
+            issueId: Int(ticket.id),
+            summary: ticket.summary,
+            issueTypeName: ticket.issueTypeName,
+            kind: .viewed
+        )
         tabStore.openTicket(ticket)
         if let commentID, !commentID.isEmpty {
             tabStore.focusComment(ticketKey: ticket.key, commentID: commentID)

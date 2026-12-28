@@ -216,8 +216,11 @@ struct TempoTests {
                 )
             }
             if url.path == "/rest/api/3/search/jql" {
-                // Only issue 2002 should be requested because 1001 was already provided via knownTickets
                 let query = url.query?.removingPercentEncoding ?? ""
+                if query.contains("expand=changelog") {
+                    return (#"{"issues": []}"#, 200)
+                }
+                // Only issue 2002 should be requested because 1001 was already provided via knownTickets
                 #expect(query.contains("2002"))
                 #expect(!query.contains("1001"))
                 return (
@@ -253,6 +256,7 @@ struct TempoTests {
         let vm = TempoViewModel(
             initialDate: monday,
             credentialProvider: provider,
+            persistenceStore: .disabled,
             transport: transport
         )
         await vm.refresh(knownTickets: [knownTicket])
@@ -266,6 +270,191 @@ struct TempoTests {
         #expect(snap.days[0].worklogs.first?.displayKey == "DEMO-101")
         #expect(snap.days[1].worklogs.first?.displayKey == "OPS-99")
         #expect(snap.days[1].worklogs.first?.issue?.issueTypeName == "Bug")
+    }
+
+    @Test("Clusters Jira/Jiraffe activity into 15m-snapped suggestions and deduplicates against logged worklogs")
+    func buildsAndDeduplicatesSuggestions() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        calendar.minimumDaysInFirstWeek = 4
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        func makeTime(_ day: Int, _ hour: Int, _ minute: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute)))
+        }
+
+        // Two events on DEMO-101 38 minutes apart -> clustered into one 12:15–13:00 (45m) suggestion
+        let e1 = TempoActivityEvent(
+            issueKey: "DEMO-101",
+            issueId: 101,
+            summary: "Fix connector retry",
+            issueTypeName: "Bug",
+            timestamp: try makeTime(28, 12, 18),
+            kind: .viewed,
+            detail: "Viewed in Jiraffe"
+        )
+        let e2 = TempoActivityEvent(
+            issueKey: "DEMO-101",
+            issueId: 101,
+            summary: "Fix connector retry",
+            issueTypeName: "Bug",
+            timestamp: try makeTime(28, 12, 56),
+            kind: .commented,
+            detail: "Commented on ticket"
+        )
+        // Single event on DEMO-202 already covered by a logged worklog at 09:00–10:00 -> suppressed
+        let e3 = TempoActivityEvent(
+            issueKey: "DEMO-202",
+            issueId: 202,
+            summary: "Already logged task",
+            issueTypeName: "Story",
+            timestamp: try makeTime(28, 9, 20),
+            kind: .edited,
+            detail: "Updated Status"
+        )
+        // Single quick event on DEMO-303 -> 15m suggestion snapped to 14:30
+        let e4 = TempoActivityEvent(
+            issueKey: "DEMO-303",
+            issueId: 303,
+            summary: "Quick triage",
+            issueTypeName: "Task",
+            timestamp: try makeTime(29, 14, 37),
+            kind: .edited,
+            detail: "Updated Priority"
+        )
+
+        let logged = TempoWorklog(
+            id: 1,
+            issueId: 202,
+            issue: TempoIssueSummary(id: 202, key: "DEMO-202", summary: "Already logged task"),
+            startDate: "2026-12-28",
+            startTimeSeconds: 9 * 3600,
+            timeSpentSeconds: 3600
+        )
+
+        let byDate = TempoSuggestionBuilder.buildSuggestions(
+            from: [e1, e2, e3, e4],
+            loggedWorklogs: [logged],
+            weekDateKeys: ["2026-12-28", "2026-12-29"],
+            calendar: calendar
+        )
+
+        let mon = byDate["2026-12-28"] ?? []
+        #expect(mon.count == 1)
+        #expect(mon[0].displayKey == "DEMO-101")
+        #expect(mon[0].startTimeSeconds == 12 * 3600 + 15 * 60)
+        #expect(mon[0].durationSeconds == 45 * 60)
+        #expect(mon[0].events.count == 2)
+
+        let tue = byDate["2026-12-29"] ?? []
+        #expect(tue.count == 1)
+        #expect(tue[0].displayKey == "DEMO-303")
+        #expect(tue[0].startTimeSeconds == 14 * 3600 + 30 * 60)
+        #expect(tue[0].durationSeconds == 15 * 60)
+    }
+
+    @Test("JiraClient extracts current user's created, changelog, and comment activity within week")
+    func fetchesJiraActivityEvents() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        let transport = MockTempoTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/search/jql" {
+                return (
+                    """
+                    {
+                      "issues": [
+                        {
+                          "id": "10410",
+                          "key": "DEMO-410",
+                          "fields": {
+                            "summary": "Connector 404 retry bug",
+                            "issuetype": { "name": "Bug" },
+                            "created": "2026-12-28T11:05:00.000+0000",
+                            "creator": { "accountId": "me-1" },
+                            "comment": {
+                              "comments": [
+                                {
+                                  "id": "c1",
+                                  "author": { "accountId": "me-1" },
+                                  "created": "2026-12-28T12:20:00.000+0000"
+                                },
+                                {
+                                  "id": "c2",
+                                  "author": { "accountId": "other-user" },
+                                  "created": "2026-12-28T12:25:00.000+0000"
+                                }
+                              ]
+                            }
+                          },
+                          "changelog": {
+                            "histories": [
+                              {
+                                "id": "h1",
+                                "author": { "accountId": "me-1" },
+                                "created": "2026-12-28T12:15:00.000+0000",
+                                "items": [{ "field": "status" }]
+                              },
+                              {
+                                "id": "h2",
+                                "author": { "accountId": "me-1" },
+                                "created": "2026-12-20T10:00:00.000+0000",
+                                "items": [{ "field": "summary" }]
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            return ("{}", 404)
+        }
+
+        let client = JiraClient(
+            config: JiraConfig(baseURL: URL(string: "https://demo.atlassian.net")!, email: "dev@example.com", boardId: 42, apiToken: "tok"),
+            transport: transport
+        )
+        let events = try await client.fetchUserActivityEvents(
+            accountId: "me-1",
+            from: "2026-12-28",
+            to: "2027-01-03",
+            calendar: calendar
+        )
+
+        #expect(events.count == 3)
+        #expect(events.contains(where: { $0.kind == .created && $0.issueKey == "DEMO-410" }))
+        #expect(events.contains(where: { $0.kind == .edited && $0.detail == "Updated Status" }))
+        #expect(events.contains(where: { $0.kind == .commented }))
+    }
+
+    @Test("TempoViewModel records and persists local Jiraffe ticket views with throttling")
+    @MainActor
+    func recordsAndPersistsLocalTicketActivity() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-activity-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+        let calendar = TempoWeekMath.isoCalendar
+        let t1 = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 10, minute: 5)))
+        let t2 = t1.addingTimeInterval(120) // 2m later -> throttled
+
+        let vm = TempoViewModel(initialDate: t1, persistenceStore: persistence)
+        vm.recordTicketActivity(key: "DEMO-77", issueId: 77, summary: "Investigate timeout", issueTypeName: "Bug", kind: .viewed, at: t1)
+        vm.recordTicketActivity(key: "DEMO-77", issueId: 77, summary: "Investigate timeout", issueTypeName: "Bug", kind: .viewed, at: t2)
+
+        #expect(vm.totalSuggestedSeconds == 900)
+        #expect(vm.displayDays[0].suggestions.count == 1)
+        #expect(vm.displayDays[0].suggestions[0].displayKey == "DEMO-77")
+
+        let reloaded = TempoViewModel(initialDate: t1, persistenceStore: persistence)
+        #expect(reloaded.displayDays[0].suggestions.count == 1)
+        #expect(reloaded.displayDays[0].suggestions[0].displayKey == "DEMO-77")
     }
 }
 

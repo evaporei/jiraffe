@@ -10,7 +10,7 @@ struct TempoWeekView: View {
     let onOpenTicket: (TempoIssueSummary) -> Void
 
     @Environment(ZoomController.self) private var zoomController
-    @State private var selectedWorklogID: Int?
+    @State private var selectedEntryID: String?
     @State private var hasAutoScrolled = false
 
     private var metrics: ZoomMetrics {
@@ -157,6 +157,8 @@ struct TempoWeekView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(viewModel.isViewingCurrentWeek && viewModel.snapshot != nil)
+
+                suggestionsToggleButton
             }
 
             Spacer(minLength: metrics.pt(8))
@@ -176,6 +178,45 @@ struct TempoWeekView: View {
         .padding(.horizontal, metrics.pt(16))
         .padding(.vertical, metrics.pt(10))
         .background(Color(nsColor: .underPageBackgroundColor).opacity(0.65))
+    }
+
+    private var suggestionsToggleButton: some View {
+        let isOn = viewModel.showSuggestions
+        let suggestedTotal = viewModel.totalSuggestedSeconds
+        let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
+
+        return Button {
+            viewModel.showSuggestions.toggle()
+        } label: {
+            HStack(spacing: metrics.pt(5)) {
+                Image(systemName: "diamond.fill")
+                    .font(metrics.font(9.5, weight: .semibold))
+                    .foregroundStyle(isOn ? jiraBlue : .secondary)
+                Text("Suggestions")
+                    .font(metrics.font(11.5, weight: .medium))
+                if suggestedTotal > 0 {
+                    Text(TempoDurationFormatter.format(seconds: suggestedTotal))
+                        .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(isOn ? jiraBlue : .secondary)
+                }
+            }
+            .padding(.horizontal, metrics.pt(8))
+            .padding(.vertical, metrics.pt(4))
+            .background(
+                isOn ? jiraBlue.opacity(0.13) : Color(nsColor: .controlBackgroundColor),
+                in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+                    .strokeBorder(
+                        isOn ? jiraBlue.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.5),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isOn ? "Hide Jira activity suggestions" : "Show Jira activity suggestions")
     }
 
     private var weekSummaryPill: some View {
@@ -267,6 +308,8 @@ struct TempoWeekView: View {
 
     private var dayHeaderStrip: some View {
         let days = viewModel.displayDays
+        let showSuggestionRow = viewModel.showSuggestions && viewModel.hasSuggestionsInCurrentWeek
+        let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
 
         return HStack(spacing: 0) {
             Color.clear
@@ -326,6 +369,42 @@ struct TempoWeekView: View {
                         }
                     }
                     .frame(height: 2.5)
+
+                    if showSuggestionRow {
+                        HStack(spacing: metrics.pt(4)) {
+                            if day.suggestedSeconds > 0 {
+                                Image(systemName: "diamond.fill")
+                                    .font(metrics.font(8, weight: .semibold))
+                                    .foregroundStyle(jiraBlue)
+                                Text("Suggested (\(TempoDurationFormatter.format(seconds: day.suggestedSeconds)))")
+                                    .font(metrics.font(10.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            } else {
+                                Text(" ")
+                                    .font(metrics.font(10.5))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, metrics.pt(6))
+                        .padding(.vertical, metrics.pt(4))
+                        .background(
+                            day.suggestedSeconds > 0
+                                ? jiraBlue.opacity(0.07)
+                                : Color.clear,
+                            in: RoundedRectangle(cornerRadius: metrics.pt(4), style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: metrics.pt(4), style: .continuous)
+                                .strokeBorder(
+                                    day.suggestedSeconds > 0 ? jiraBlue.opacity(0.24) : Color.clear,
+                                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 2])
+                                )
+                        )
+                        .padding(.horizontal, metrics.pt(5))
+                        .padding(.vertical, metrics.pt(4))
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .background(
@@ -377,10 +456,11 @@ struct TempoWeekView: View {
                             TempoDayGridColumn(
                                 day: day,
                                 isToday: day.dateKey == todayKey,
+                                showSuggestions: viewModel.showSuggestions,
                                 hourHeight: hourHeight,
                                 totalHeight: totalHeight,
                                 baseURL: baseURL,
-                                selectedWorklogID: $selectedWorklogID,
+                                selectedEntryID: $selectedEntryID,
                                 onOpenTicket: onOpenTicket
                             )
                             .frame(maxWidth: .infinity)
@@ -401,12 +481,15 @@ struct TempoWeekView: View {
     }
 
     private func scrollToStartHour(using scrollProxy: ScrollViewProxy) {
-        let earliestLoggedHour = viewModel.displayDays
+        let loggedHours = viewModel.displayDays
             .flatMap(\.worklogs)
             .map { $0.startTimeSeconds / 3600 }
-            .min()
+        let suggestionHours = viewModel.showSuggestions
+            ? viewModel.displayDays.flatMap(\.suggestions).map { $0.startTimeSeconds / 3600 }
+            : []
+        let earliestHour = (loggedHours + suggestionHours).min()
         let targetHour: Int
-        if let earliest = earliestLoggedHour, earliest < 7 {
+        if let earliest = earliestHour, earliest < 7 {
             targetHour = max(0, earliest)
         } else {
             targetHour = 7
@@ -445,10 +528,11 @@ struct TempoWeekView: View {
 private struct TempoDayGridColumn: View {
     let day: TempoDayColumn
     let isToday: Bool
+    let showSuggestions: Bool
     let hourHeight: CGFloat
     let totalHeight: CGFloat
     let baseURL: URL
-    @Binding var selectedWorklogID: Int?
+    @Binding var selectedEntryID: String?
     let onOpenTicket: (TempoIssueSummary) -> Void
 
     @Environment(ZoomController.self) private var zoomController
@@ -457,8 +541,12 @@ private struct TempoDayGridColumn: View {
         zoomController.metrics
     }
 
-    private var positionedWorklogs: [TempoPositionedWorklog] {
-        TempoWeekMath.layoutWorklogs(day.worklogs)
+    private var positionedEntries: [TempoPositionedEntry] {
+        var entries: [TempoCalendarEntry] = day.worklogs.map { .worklog($0) }
+        if showSuggestions {
+            entries.append(contentsOf: day.suggestions.map { .suggestion($0) })
+        }
+        return TempoWeekMath.layoutEntries(entries)
     }
 
     var body: some View {
@@ -515,10 +603,10 @@ private struct TempoDayGridColumn: View {
                     currentTimeLine(width: geo.size.width)
                 }
 
-                // Worklog cards
-                ForEach(positionedWorklogs) { item in
-                    let y = CGFloat(item.worklog.startTimeSeconds) / 3600.0 * hourHeight
-                    let rawHeight = CGFloat(item.worklog.timeSpentSeconds) / 3600.0 * hourHeight
+                // Worklogs + Jira Activity suggestion cards
+                ForEach(positionedEntries) { item in
+                    let y = CGFloat(item.entry.startTimeSeconds) / 3600.0 * hourHeight
+                    let rawHeight = CGFloat(item.entry.durationSeconds) / 3600.0 * hourHeight
                     let cardHeight = max(metrics.pt(22), rawHeight - 2)
                     let horizontalPadding: CGFloat = 3
                     let columnGap: CGFloat = 3
@@ -526,23 +614,37 @@ private struct TempoDayGridColumn: View {
                     let colCount = CGFloat(item.columnCount)
                     let cardWidth = max(16, (usableWidth - columnGap * (colCount - 1)) / colCount)
                     let x = horizontalPadding + CGFloat(item.columnIndex) * (cardWidth + columnGap)
-
-                    TempoWorklogCardView(
-                        worklog: item.worklog,
-                        cardHeight: cardHeight,
-                        baseURL: baseURL,
-                        isPopoverPresented: Binding(
-                            get: { selectedWorklogID == item.worklog.id },
-                            set: { presented in
-                                if presented {
-                                    selectedWorklogID = item.worklog.id
-                                } else if selectedWorklogID == item.worklog.id {
-                                    selectedWorklogID = nil
-                                }
+                    let popoverBinding = Binding<Bool>(
+                        get: { selectedEntryID == item.id },
+                        set: { presented in
+                            if presented {
+                                selectedEntryID = item.id
+                            } else if selectedEntryID == item.id {
+                                selectedEntryID = nil
                             }
-                        ),
-                        onOpenTicket: onOpenTicket
+                        }
                     )
+
+                    Group {
+                        switch item.entry {
+                        case .worklog(let worklog):
+                            TempoWorklogCardView(
+                                worklog: worklog,
+                                cardHeight: cardHeight,
+                                baseURL: baseURL,
+                                isPopoverPresented: popoverBinding,
+                                onOpenTicket: onOpenTicket
+                            )
+                        case .suggestion(let suggestion):
+                            TempoSuggestionCardView(
+                                suggestion: suggestion,
+                                cardHeight: cardHeight,
+                                baseURL: baseURL,
+                                isPopoverPresented: popoverBinding,
+                                onOpenTicket: onOpenTicket
+                            )
+                        }
+                    }
                     .frame(width: cardWidth, height: cardHeight)
                     .offset(x: x, y: y + 1)
                 }
@@ -832,4 +934,263 @@ private struct TempoWorklogCardView: View {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
+}
+
+// MARK: - Jira Activity Suggestion Card
+
+private struct TempoSuggestionCardView: View {
+    let suggestion: TempoSuggestion
+    let cardHeight: CGFloat
+    let baseURL: URL
+    @Binding var isPopoverPresented: Bool
+    let onOpenTicket: (TempoIssueSummary) -> Void
+
+    @Environment(ZoomController.self) private var zoomController
+    @State private var isHovered = false
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
+    private var isCompact: Bool {
+        cardHeight < metrics.pt(40)
+    }
+
+    private var showsReason: Bool {
+        cardHeight >= metrics.pt(76)
+    }
+
+    private var jiraBlue: Color {
+        Color(red: 0.22, green: 0.56, blue: 0.96)
+    }
+
+    private var browseURL: URL? {
+        baseURL.appendingPathComponent("browse").appendingPathComponent(suggestion.displayKey)
+    }
+
+    private var tooltipText: String {
+        [
+            "Suggested · \(suggestion.displayKey) — \(suggestion.displayTitle)",
+            "\(suggestion.formattedTimeRange) (\(suggestion.formattedDuration))",
+            suggestion.reasonSummary
+        ].joined(separator: "\n")
+    }
+
+    var body: some View {
+        Button {
+            isPopoverPresented = true
+        } label: {
+            HStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(jiraBlue.opacity(0.85))
+                    .frame(width: 3)
+                    .padding(.vertical, metrics.pt(3))
+                    .padding(.leading, metrics.pt(3))
+
+                if isCompact {
+                    compactContent
+                } else {
+                    standardContent
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                isHovered
+                    ? jiraBlue.opacity(0.14)
+                    : jiraBlue.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+                    .strokeBorder(
+                        isHovered || isPopoverPresented
+                            ? jiraBlue.opacity(0.75)
+                            : jiraBlue.opacity(0.42),
+                        style: StrokeStyle(lineWidth: isHovered || isPopoverPresented ? 1.2 : 0.9, dash: [4, 3])
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(tooltipText)
+        .popover(isPresented: $isPopoverPresented, arrowEdge: .trailing) {
+            suggestionDetailPopover
+        }
+        .contextMenu {
+            Button("Open \(suggestion.displayKey) in Tab") {
+                onOpenTicket(suggestion.issue)
+            }
+            Button("Copy Issue Key") {
+                copyToPasteboard(suggestion.displayKey)
+            }
+            if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
+                Button("Open in Browser") {
+                    NSWorkspace.shared.open(browseURL)
+                }
+            }
+        }
+    }
+
+    private var compactContent: some View {
+        HStack(spacing: metrics.pt(5)) {
+            Image(systemName: "diamond.fill")
+                .font(metrics.font(9.5, weight: .semibold))
+                .foregroundStyle(jiraBlue)
+
+            Text(suggestion.displayTitle)
+                .font(metrics.font(11, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: metrics.pt(2))
+
+            Text(suggestion.formattedDuration)
+                .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .padding(.horizontal, metrics.pt(6))
+        .padding(.vertical, metrics.pt(2))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    }
+
+    private var standardContent: some View {
+        VStack(alignment: .leading, spacing: metrics.pt(3)) {
+            Text(suggestion.displayTitle)
+                .font(metrics.font(11.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(cardHeight >= metrics.pt(80) ? 2 : 1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if showsReason {
+                Text(suggestion.reasonSummary)
+                    .font(metrics.font(10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: metrics.pt(4)) {
+                Image(systemName: "diamond.fill")
+                    .font(metrics.font(9, weight: .semibold))
+                    .foregroundStyle(jiraBlue)
+
+                Text(suggestion.displayKey)
+                    .font(metrics.mono(10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                Spacer(minLength: metrics.pt(2))
+
+                Text(suggestion.formattedDuration)
+                    .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, metrics.pt(6))
+        .padding(.vertical, metrics.pt(5))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var suggestionDetailPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "diamond.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("Suggested")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(jiraBlue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(jiraBlue.opacity(0.14), in: Capsule())
+
+                Text(suggestion.displayKey)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text(suggestion.formattedDuration)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+
+            Text(suggestion.displayTitle)
+                .font(.system(size: 13.5, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("\(suggestion.startDate) · \(suggestion.formattedTimeRange)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if !suggestion.events.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Detected Jira Activity")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(suggestion.events.prefix(6)) { event in
+                        HStack(spacing: 6) {
+                            Text(Self.eventTimeFormatter.string(from: event.timestamp))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Text(event.detail ?? event.kind.displayVerb)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button {
+                    isPopoverPresented = false
+                    onOpenTicket(suggestion.issue)
+                } label: {
+                    Label("Open Ticket", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
+                    Button("Browser") {
+                        NSWorkspace.shared.open(browseURL)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 310)
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    private static let eventTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 }

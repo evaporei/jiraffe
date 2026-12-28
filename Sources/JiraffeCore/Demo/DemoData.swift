@@ -537,6 +537,63 @@ public enum DemoData {
             ]
         ]
 
+        let suggestionsByDay: [String: [TempoSuggestion]] = [
+            keys[0]: [
+                TempoSuggestion(
+                    id: "demo-s-1",
+                    issue: TempoIssueSummary(
+                        id: 10611,
+                        key: "JRF-611",
+                        summary: "Dark mode blinds nocturnal engineers during 2am deploys",
+                        issueTypeName: "Bug"
+                    ),
+                    startDate: keys[0],
+                    startTimeSeconds: 14 * 3600 + 30 * 60,
+                    durationSeconds: 3600,
+                    events: [
+                        TempoActivityEvent(
+                            issueKey: "JRF-611",
+                            issueId: 10611,
+                            summary: "Dark mode blinds nocturnal engineers during 2am deploys",
+                            issueTypeName: "Bug",
+                            timestamp: dates[0].addingTimeInterval(14 * 3600 + 32 * 60),
+                            kind: .viewed,
+                            detail: "Viewed in Jiraffe"
+                        ),
+                        TempoActivityEvent(
+                            issueKey: "JRF-611",
+                            issueId: 10611,
+                            summary: "Dark mode blinds nocturnal engineers during 2am deploys",
+                            issueTypeName: "Bug",
+                            timestamp: dates[0].addingTimeInterval(15 * 3600 + 18 * 60),
+                            kind: .commented,
+                            detail: "Commented on ticket"
+                        )
+                    ]
+                )
+            ],
+            keys[2]: [
+                TempoSuggestion(
+                    id: "demo-s-2",
+                    issue: jrf404,
+                    startDate: keys[2],
+                    startTimeSeconds: 13 * 3600,
+                    durationSeconds: 1800,
+                    events: [
+                        TempoActivityEvent(
+                            issueKey: "JRF-404",
+                            issueId: 10404,
+                            summary: jrf404.summary,
+                            issueTypeName: "Bug",
+                            timestamp: dates[2].addingTimeInterval(13 * 3600 + 5 * 60),
+                            kind: .edited,
+                            detail: "Updated Status"
+                        )
+                    ]
+                )
+            ]
+        ]
+
         let columns: [TempoDayColumn] = zip(dates, keys).map { date, key in
             let req = TempoWeekMath.defaultRequiredSeconds(for: date)
             return TempoDayColumn(
@@ -544,7 +601,8 @@ public enum DemoData {
                 date: date,
                 requiredSeconds: req,
                 dayType: req == 0 ? "NON_WORKING_DAY" : "WORKING_DAY",
-                worklogs: byDay[key] ?? []
+                worklogs: byDay[key] ?? [],
+                suggestions: suggestionsByDay[key] ?? []
             )
         }
 
