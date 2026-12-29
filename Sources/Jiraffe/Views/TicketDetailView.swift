@@ -376,13 +376,14 @@ struct TicketDetailView: View {
                 )
             }
 
-            // Comments (progressively batched inside VStack, isolated composer & per-row edit state)
+            // Comments (threaded tree, progressively batched inside VStack, isolated composer & per-row editors)
             TicketCommentsSectionView(
                 ticketKey: ticketKey,
                 tabController: tabController,
                 hasLoadedDetail: detail != nil,
-                comments: detail?.commentsNewestFirst ?? [],
+                commentThreadItems: detail?.commentThreadItems ?? [],
                 isPostingComment: currentEntry?.isPostingComment == true,
+                replyingToCommentIDs: currentEntry?.replyingToCommentIDs ?? [],
                 updatingCommentIDs: currentEntry?.updatingCommentIDs ?? [],
                 highlightedCommentID: highlightedCommentID,
                 hasPendingCommentFocus: tabController.pendingCommentFocus?.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame,
@@ -393,6 +394,9 @@ struct TicketDetailView: View {
                 commentBrowseURL: { commentBrowseURL(for: $0) },
                 onAddComment: { draft in
                     await detailStore.addComment(key: ticketKey, text: draft)
+                },
+                onReplyComment: { parentID, draft in
+                    await detailStore.addComment(key: ticketKey, text: draft, parentId: parentID)
                 },
                 onUpdateComment: { commentID, draft in
                     await detailStore.updateComment(key: ticketKey, commentId: commentID, text: draft)

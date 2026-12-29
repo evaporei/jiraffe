@@ -308,6 +308,19 @@ public enum DemoData {
                             markdown: "LGTM! Checked `u16` upper bound — safe up to 655 meters, covering both giraffes and small skyscrapers."
                         )
                     ]
+                ),
+                TicketComment(
+                    id: "c-403",
+                    parentId: "c-402",
+                    author: grace,
+                    created: now.addingTimeInterval(-2 * hour),
+                    updated: now.addingTimeInterval(-2 * hour),
+                    blocks: [
+                        .paragraph(
+                            id: "c403-0",
+                            markdown: "Thanks! Added a `u16` overflow guard for redwood trees too."
+                        )
+                    ]
                 )
             ],
             dynamicFields: [

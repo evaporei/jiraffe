@@ -88,8 +88,9 @@ public enum TicketFindHelper {
             appendMatches(in: linked.status.name, scrollTargetID: target, sectionLabel: "Linked work items")
         }
 
-        // 6. Comments (pre-sorted newest first, matching visual order on ticket page)
-        for comment in detail.commentsNewestFirst {
+        // 6. Comments (in visual thread reading order: newest roots first, chronological replies beneath)
+        for item in detail.commentThreadItems {
+            let comment = item.comment
             let target = "comment-\(comment.id)"
             appendMatches(in: comment.author?.displayName, scrollTargetID: target, sectionLabel: "Comments")
             for block in comment.blocks {

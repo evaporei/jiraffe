@@ -527,4 +527,49 @@ struct TicketDetailTests {
         let matches = TicketFindHelper.findMatches(in: detail, query: "ping")
         #expect(matches.map(\.scrollTargetID) == ["comment-new", "comment-old"])
     }
+
+    @Test("Builds comment trees with newest-first roots, chronological nested replies, orphan fallback, and cycle safety")
+    func buildsThreadedCommentTrees() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let detail = TicketDetail(
+            id: "3",
+            key: "DEMO-3",
+            summary: "Threaded comments",
+            issueTypeName: "Task",
+            status: TicketStatus(name: "Open", category: .todo),
+            comments: [
+                TicketComment(id: "r1", created: t0, blocks: [.paragraph(id: "p1", markdown: "Alpha root")]),
+                TicketComment(id: "r1-b", parentId: "r1", created: t0.addingTimeInterval(300), blocks: [.paragraph(id: "p2", markdown: "Alpha reply 2")]),
+                TicketComment(id: "r1-a", parentId: "r1", created: t0.addingTimeInterval(100), blocks: [.paragraph(id: "p3", markdown: "Alpha reply 1")]),
+                TicketComment(id: "r1-a-1", parentId: "r1-a", created: t0.addingTimeInterval(200), blocks: [.paragraph(id: "p4", markdown: "Alpha nested reply")]),
+                TicketComment(id: "r2", created: t0.addingTimeInterval(500), blocks: [.paragraph(id: "p5", markdown: "Alpha newer root")]),
+                TicketComment(id: "orphan", parentId: "deleted-999", created: t0.addingTimeInterval(400), blocks: [.paragraph(id: "p6", markdown: "Alpha orphan")]),
+                // Malformed cycle: must still appear without looping forever
+                TicketComment(id: "cyc-a", parentId: "cyc-b", created: t0.addingTimeInterval(50), blocks: [.paragraph(id: "p7", markdown: "Alpha cycle A")]),
+                TicketComment(id: "cyc-b", parentId: "cyc-a", created: t0.addingTimeInterval(60), blocks: [.paragraph(id: "p8", markdown: "Alpha cycle B")])
+            ]
+        )
+
+        // Expected root order (newest first): r2 (500), orphan (400), r1 (0), then cycle fallback starting at cyc-b (60) -> cyc-a (50)
+        // Under r1, replies are chronological: r1-a (100) -> r1-a-1 (200) -> r1-b (300)
+        #expect(detail.commentThreadItems.map(\.id) == [
+            "r2", "orphan", "r1", "r1-a", "r1-a-1", "r1-b", "cyc-b", "cyc-a"
+        ])
+        #expect(detail.commentThreadItems.map(\.depth) == [0, 0, 0, 1, 2, 1, 0, 1])
+        #expect(detail.commentThreadItems.first(where: { $0.id == "r1" })?.directReplyCount == 2)
+        #expect(detail.commentThreadItems.first(where: { $0.id == "r1-a" })?.directReplyCount == 1)
+
+        // Cmd+F follows exact visual tree order
+        let matches = TicketFindHelper.findMatches(in: detail, query: "alpha")
+        #expect(matches.map(\.scrollTargetID) == [
+            "comment-r2",
+            "comment-orphan",
+            "comment-r1",
+            "comment-r1-a",
+            "comment-r1-a-1",
+            "comment-r1-b",
+            "comment-cyc-b",
+            "comment-cyc-a"
+        ])
+    }
 }

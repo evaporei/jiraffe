@@ -152,6 +152,7 @@ public struct DevelopmentPullRequest: Sendable, Equatable, Identifiable, Codable
 
 public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
     public let id: String
+    public let parentId: String?
     public let author: Assignee?
     public let created: Date?
     public let updated: Date?
@@ -159,16 +160,47 @@ public struct TicketComment: Sendable, Equatable, Identifiable, Codable {
 
     public init(
         id: String,
+        parentId: String? = nil,
         author: Assignee? = nil,
         created: Date? = nil,
         updated: Date? = nil,
         blocks: [RichBlock]
     ) {
         self.id = id
+        self.parentId = parentId
         self.author = author
         self.created = created
         self.updated = updated
         self.blocks = blocks
+    }
+
+    public func updating(parentId: String?) -> TicketComment {
+        TicketComment(
+            id: id,
+            parentId: parentId,
+            author: author,
+            created: created,
+            updated: updated,
+            blocks: blocks
+        )
+    }
+}
+
+/// Flattened DFS pre-order node representing a comment positioned inside its reply tree:
+/// top-level roots are ordered newest-first; replies under any parent are ordered oldest-first
+/// (chronologically), matching Jira Cloud's threaded comments layout.
+public struct CommentThreadItem: Sendable, Equatable, Identifiable {
+    public let comment: TicketComment
+    public let depth: Int
+    public let directReplyCount: Int
+
+    public var id: String { comment.id }
+    public var isRoot: Bool { depth == 0 }
+
+    public init(comment: TicketComment, depth: Int, directReplyCount: Int = 0) {
+        self.comment = comment
+        self.depth = depth
+        self.directReplyCount = directReplyCount
     }
 }
 
@@ -388,6 +420,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let descriptionBlocks: [RichBlock]
     public let comments: [TicketComment]
     public let commentsNewestFirst: [TicketComment]
+    public let commentThreadItems: [CommentThreadItem]
     public let dynamicFields: [DynamicIssueField]
 
     public init(
@@ -430,6 +463,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.descriptionBlocks = descriptionBlocks
         self.comments = comments
         self.commentsNewestFirst = Self.sortCommentsNewestFirst(comments)
+        self.commentThreadItems = Self.buildCommentThreadItems(comments)
         self.dynamicFields = dynamicFields
     }
 
@@ -461,6 +495,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         let decodedComments = try c.decodeIfPresent([TicketComment].self, forKey: .comments) ?? []
         self.comments = decodedComments
         self.commentsNewestFirst = Self.sortCommentsNewestFirst(decodedComments)
+        self.commentThreadItems = Self.buildCommentThreadItems(decodedComments)
         self.dynamicFields = try c.decodeIfPresent([DynamicIssueField].self, forKey: .dynamicFields) ?? []
     }
 
@@ -499,6 +534,98 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
                 return lhs.offset > rhs.offset
             }
         }.map(\.element)
+    }
+
+    private static func buildCommentThreadItems(_ comments: [TicketComment]) -> [CommentThreadItem] {
+        guard !comments.isEmpty else { return [] }
+        if comments.count == 1 {
+            return [CommentThreadItem(comment: comments[0], depth: 0, directReplyCount: 0)]
+        }
+
+        var indexByID: [String: Int] = Dictionary(minimumCapacity: comments.count)
+        for (idx, comment) in comments.enumerated() {
+            indexByID[comment.id] = idx
+        }
+
+        var childrenByParent: [String: [(offset: Int, comment: TicketComment)]] = [:]
+        var roots: [(offset: Int, comment: TicketComment)] = []
+
+        for (idx, comment) in comments.enumerated() {
+            if let parentId = comment.parentId,
+               !parentId.isEmpty,
+               parentId != comment.id,
+               indexByID[parentId] != nil
+            {
+                childrenByParent[parentId, default: []].append((idx, comment))
+            } else {
+                roots.append((idx, comment))
+            }
+        }
+
+        // Top-level threads: newest first
+        roots.sort { lhs, rhs in
+            switch (lhs.comment.created, rhs.comment.created) {
+            case let (l?, r?) where l != r:
+                return l > r
+            default:
+                return lhs.offset > rhs.offset
+            }
+        }
+
+        // Replies within a thread: oldest first (chronological conversation order)
+        for parentId in childrenByParent.keys {
+            childrenByParent[parentId]?.sort { lhs, rhs in
+                switch (lhs.comment.created, rhs.comment.created) {
+                case let (l?, r?) where l != r:
+                    return l < r
+                default:
+                    return lhs.offset < rhs.offset
+                }
+            }
+        }
+
+        var result: [CommentThreadItem] = []
+        result.reserveCapacity(comments.count)
+        var visited: Set<String> = []
+        visited.reserveCapacity(comments.count)
+
+        func visit(_ comment: TicketComment, depth: Int) {
+            guard visited.insert(comment.id).inserted else { return }
+            let replies = childrenByParent[comment.id] ?? []
+            result.append(
+                CommentThreadItem(
+                    comment: comment,
+                    depth: depth,
+                    directReplyCount: replies.count
+                )
+            )
+            for reply in replies {
+                visit(reply.comment, depth: depth + 1)
+            }
+        }
+
+        for root in roots {
+            visit(root.comment, depth: 0)
+        }
+
+        // Safety net for malformed cyclic parent references so no comment is ever dropped.
+        if visited.count < comments.count {
+            let unvisited = comments.enumerated()
+                .filter { !visited.contains($0.element.id) }
+                .sorted { lhs, rhs in
+                    switch (lhs.element.created, rhs.element.created) {
+                    case let (l?, r?) where l != r:
+                        return l > r
+                    default:
+                        return lhs.offset > rhs.offset
+                    }
+                }
+            for item in unvisited {
+                visit(item.element, depth: 0)
+            }
+        }
+
+        return result
     }
 
     public func updating(

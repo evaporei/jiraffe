@@ -147,6 +147,10 @@ public struct JiraClient: Sendable {
             path: "/rest/api/3/issue/\(encodedKey)",
             queryItems: [URLQueryItem(name: "expand", value: "editmeta")]
         )
+        // Jira's `/rest/api/3/issue/{key}` omits `parentId` on `fields.comment` and truncates
+        // long comment lists; fetch the dedicated `/comment` endpoint in parallel for full threading.
+        async let threadedCommentsTask: [TicketComment]? = try? await fetchComments(issueKey: key)
+
         let resolvedEstimationField: String
         if let estimationFieldId, !estimationFieldId.isEmpty {
             resolvedEstimationField = estimationFieldId
@@ -172,6 +176,7 @@ public struct JiraClient: Sendable {
 
         let assigneesByKey = await assigneesByKeyTask
         let pullRequests = await pullRequestsTask
+        let fetchedComments = await threadedCommentsTask
 
         let enrichedLinkedIssues: [LinkedIssue]? = assigneesByKey.isEmpty
             ? nil
@@ -182,14 +187,94 @@ public struct JiraClient: Sendable {
                 return item
             }
 
-        if enrichedLinkedIssues != nil || !pullRequests.isEmpty {
+        let resolvedComments: [TicketComment]? = {
+            guard let fetchedComments else { return nil }
+            if !fetchedComments.isEmpty || detail.comments.isEmpty {
+                return fetchedComments
+            }
+            return nil
+        }()
+
+        if enrichedLinkedIssues != nil || !pullRequests.isEmpty || resolvedComments != nil {
             return detail.updating(
                 linkedIssues: enrichedLinkedIssues,
-                pullRequests: pullRequests
+                pullRequests: pullRequests,
+                comments: resolvedComments
             )
         }
 
         return detail
+    }
+
+    private func fetchComments(issueKey: String) async throws -> [TicketComment] {
+        let encodedKey = Self.encodedPath(issueKey)
+        let pageSize = 100
+        let firstData = try await getRawData(
+            path: "/rest/api/3/issue/\(encodedKey)/comment",
+            queryItems: [
+                URLQueryItem(name: "startAt", value: "0"),
+                URLQueryItem(name: "maxResults", value: String(pageSize))
+            ]
+        )
+        let firstPage = try Self.decodeCommentPage(data: firstData)
+        var allComments = firstPage.comments
+        guard firstPage.total > allComments.count, !firstPage.comments.isEmpty else {
+            return allComments
+        }
+
+        let effectiveStep = max(1, firstPage.comments.count)
+        let remainingOffsets = Array(stride(from: allComments.count, to: firstPage.total, by: effectiveStep))
+        let maxConcurrentPages = 4
+
+        let pageResults: [Int: [TicketComment]] = try await withThrowingTaskGroup(
+            of: (Int, [TicketComment]).self
+        ) { group in
+            var nextIndex = 0
+            for _ in 0..<min(maxConcurrentPages, remainingOffsets.count) {
+                let startAt = remainingOffsets[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let data = try await getRawData(
+                        path: "/rest/api/3/issue/\(encodedKey)/comment",
+                        queryItems: [
+                            URLQueryItem(name: "startAt", value: String(startAt)),
+                            URLQueryItem(name: "maxResults", value: String(pageSize))
+                        ]
+                    )
+                    let page = try Self.decodeCommentPage(data: data)
+                    return (startAt, page.comments)
+                }
+            }
+
+            var collected: [Int: [TicketComment]] = [:]
+            while let (offset, comments) = try await group.next() {
+                collected[offset] = comments
+                if nextIndex < remainingOffsets.count {
+                    let startAt = remainingOffsets[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        let data = try await getRawData(
+                            path: "/rest/api/3/issue/\(encodedKey)/comment",
+                            queryItems: [
+                                URLQueryItem(name: "startAt", value: String(startAt)),
+                                URLQueryItem(name: "maxResults", value: String(pageSize))
+                            ]
+                        )
+                        let page = try Self.decodeCommentPage(data: data)
+                        return (startAt, page.comments)
+                    }
+                }
+            }
+            return collected
+        }
+
+        var seenIDs = Set(allComments.map(\.id))
+        for offset in remainingOffsets {
+            for comment in pageResults[offset] ?? [] where seenIDs.insert(comment.id).inserted {
+                allComments.append(comment)
+            }
+        }
+        return allComments
     }
 
     private func fetchPullRequests(issueId: String) async -> [DevelopmentPullRequest] {
@@ -746,18 +831,34 @@ public struct JiraClient: Sendable {
         return events
     }
 
-    public func addComment(issueKey: String, text: String) async throws -> TicketComment {
+    public func addComment(
+        issueKey: String,
+        text: String,
+        parentId: String? = nil
+    ) async throws -> TicketComment {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "body": ADFBuilder.documentObject(from: text)
         ]
+        let normalizedParentId = parentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let normalizedParentId, !normalizedParentId.isEmpty {
+            if let numericParentId = Int64(normalizedParentId) {
+                payload["parentId"] = numericParentId
+            } else {
+                payload["parentId"] = normalizedParentId
+            }
+        }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let responseData = try await sendRawData(
             method: "POST",
             path: "/rest/api/3/issue/\(encodedKey)/comment",
             body: body
         )
-        return try Self.decodeComment(data: responseData)
+        let decoded = try Self.decodeComment(data: responseData)
+        if decoded.parentId == nil, let normalizedParentId, !normalizedParentId.isEmpty {
+            return decoded.updating(parentId: normalizedParentId)
+        }
+        return decoded
     }
 
     public func updateComment(
@@ -1181,6 +1282,17 @@ public struct JiraClient: Sendable {
         do {
             let dto = try JSONDecoder().decode(IssueDetailFieldsDTO.CommentDTO.self, from: data)
             return dto.toDomain()
+        } catch {
+            throw JiraClientError.decodingError(error.localizedDescription)
+        }
+    }
+
+    static func decodeCommentPage(data: Data) throws -> (comments: [TicketComment], total: Int) {
+        do {
+            let envelope = try JSONDecoder().decode(IssueDetailFieldsDTO.CommentEnvelopeDTO.self, from: data)
+            let items = (envelope.comments ?? []).map { $0.toDomain() }
+            let total = envelope.total ?? items.count
+            return (items, total)
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
@@ -1992,20 +2104,50 @@ private struct IssueDetailFieldsDTO: Decodable {
     }
 
     struct CommentEnvelopeDTO: Decodable {
+        let startAt: Int?
+        let maxResults: Int?
+        let total: Int?
         let comments: [CommentDTO]?
     }
 
     struct CommentDTO: Decodable {
         let id: String
+        let parentId: String?
         let author: IssueFieldsDTO.AssigneeDTO?
         let created: String?
         let updated: String?
         let body: ADFNode?
 
+        private enum CodingKeys: String, CodingKey {
+            case id, parentId, author, created, updated, body
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if let strID = try? container.decode(String.self, forKey: .id) {
+                self.id = strID
+            } else {
+                self.id = String(try container.decode(Int64.self, forKey: .id))
+            }
+            if let parentStr = try? container.decodeIfPresent(String.self, forKey: .parentId) {
+                let trimmed = parentStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.parentId = trimmed.isEmpty ? nil : trimmed
+            } else if let parentInt = try? container.decodeIfPresent(Int64.self, forKey: .parentId) {
+                self.parentId = String(parentInt)
+            } else {
+                self.parentId = nil
+            }
+            self.author = try container.decodeIfPresent(IssueFieldsDTO.AssigneeDTO.self, forKey: .author)
+            self.created = try container.decodeIfPresent(String.self, forKey: .created)
+            self.updated = try container.decodeIfPresent(String.self, forKey: .updated)
+            self.body = try container.decodeIfPresent(ADFNode.self, forKey: .body)
+        }
+
         func toDomain() -> TicketComment {
             let blocks = body.map { ADFParser.parseBlocks(from: $0, prefix: "c-\(id)") } ?? []
             return TicketComment(
                 id: id,
+                parentId: parentId,
                 author: IssueDetailFieldsDTO.mapUser(author),
                 created: created.flatMap(JiraDateParser.parse),
                 updated: updated.flatMap(JiraDateParser.parse),

@@ -438,6 +438,9 @@ struct JiraClientTests {
                 """
                 return (Data(body.utf8), 200)
 
+            case "/rest/api/3/issue/DEMO-999/comment":
+                return (Data(#"{"comments":[],"total":0}"#.utf8), 200)
+
             case "/rest/dev-status/latest/issue/summary":
                 return (Data(#"{"summary":{}}"#.utf8), 200)
 
@@ -478,6 +481,9 @@ struct JiraClientTests {
                 }
                 """
                 return (Data(body.utf8), 200)
+
+            case "/rest/api/3/issue/DEMO-10207/comment":
+                return (Data(#"{"comments":[],"total":0}"#.utf8), 200)
 
             case "/rest/dev-status/latest/issue/summary":
                 #expect(query.first(where: { $0.name == "issueId" })?.value == "359678")
@@ -748,5 +754,100 @@ struct JiraClientTests {
         let update = try #require(body["update"] as? [String: Any])
         let commentOps = try #require(update["comment"] as? [[String: Any]])
         #expect(commentOps.count == 1)
+    }
+
+    @Test("Fetches paginated threaded comments with numeric and string parentId via /comment endpoint and posts replies")
+    func fetchesThreadedCommentsAndPostsReply() async throws {
+        let transport = MockHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            let query = request.url?.query ?? ""
+
+            if request.httpMethod == "GET" && path == "/rest/api/3/issue/DEMO-77" {
+                let issueJSON = """
+                {
+                  "id": "7700",
+                  "key": "DEMO-77",
+                  "fields": {
+                    "summary": "Threaded test",
+                    "issuetype": { "name": "Task" },
+                    "status": { "name": "Open", "statusCategory": { "key": "new" } },
+                    "comment": { "comments": [] }
+                  }
+                }
+                """
+                return (Data(issueJSON.utf8), 200)
+            }
+
+            if request.httpMethod == "GET" && path == "/rest/api/3/issue/DEMO-77/comment" {
+                if query.contains("startAt=0") {
+                    let page1 = """
+                    {
+                      "startAt": 0,
+                      "maxResults": 100,
+                      "total": 3,
+                      "comments": [
+                        {
+                          "id": "1001",
+                          "created": "2026-12-27T10:00:00.000-0300",
+                          "body": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Root" }] }] }
+                        },
+                        {
+                          "id": "1002",
+                          "parentId": 1001,
+                          "created": "2026-12-27T10:05:00.000-0300",
+                          "body": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Numeric parent reply" }] }] }
+                        }
+                      ]
+                    }
+                    """
+                    return (Data(page1.utf8), 200)
+                } else {
+                    let page2 = """
+                    {
+                      "startAt": 2,
+                      "maxResults": 100,
+                      "total": 3,
+                      "comments": [
+                        {
+                          "id": "1003",
+                          "parentId": "1002",
+                          "created": "2026-12-27T10:10:00.000-0300",
+                          "body": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "String parent nested reply" }] }] }
+                        }
+                      ]
+                    }
+                    """
+                    return (Data(page2.utf8), 200)
+                }
+            }
+
+            if request.httpMethod == "POST" && path == "/rest/api/3/issue/DEMO-77/comment" {
+                let bodyObj = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+                #expect(bodyObj?["parentId"] as? Int == 1001)
+                let createdJSON = """
+                {
+                  "id": "1004",
+                  "parentId": 1001,
+                  "created": "2026-12-27T10:15:00.000-0300",
+                  "body": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Reply via API" }] }] }
+                }
+                """
+                return (Data(createdJSON.utf8), 201)
+            }
+
+            return (Data("{}".utf8), 404)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let detail = try await client.fetchTicketDetail(key: "DEMO-77", estimationFieldId: "customfield_10033")
+
+        #expect(detail.commentThreadItems.map(\.id) == ["1001", "1002", "1003"])
+        #expect(detail.commentThreadItems.map(\.depth) == [0, 1, 2])
+        #expect(detail.comments.first(where: { $0.id == "1002" })?.parentId == "1001")
+        #expect(detail.comments.first(where: { $0.id == "1003" })?.parentId == "1002")
+
+        let reply = try await client.addComment(issueKey: "DEMO-77", text: "Reply via API", parentId: "1001")
+        #expect(reply.id == "1004")
+        #expect(reply.parentId == "1001")
     }
 }

@@ -9,6 +9,7 @@ public final class TicketDetailEntry {
     public var detail: TicketDetail?
     public var isLoading = false
     public var isPostingComment = false
+    public var replyingToCommentIDs: Set<String> = []
     public var updatingCommentIDs: Set<String> = []
     public var updatingFieldIDs: Set<String> = []
     public var errorMessage: String?
@@ -382,18 +383,35 @@ public final class TicketDetailStore {
     }
 
     @discardableResult
-    public func addComment(key: String, text: String) async -> Bool {
+    public func addComment(key: String, text: String, parentId: String? = nil) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
+        let normalizedParentId = parentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isReply = normalizedParentId?.isEmpty == false
+
         let item = entry(for: key)
-        item.isPostingComment = true
+        if let parentId = normalizedParentId, isReply {
+            item.replyingToCommentIDs.insert(parentId)
+        } else {
+            item.isPostingComment = true
+        }
         item.errorMessage = nil
-        defer { item.isPostingComment = false }
+        defer {
+            if let parentId = normalizedParentId, isReply {
+                item.replyingToCommentIDs.remove(parentId)
+            } else {
+                item.isPostingComment = false
+            }
+        }
 
         do {
             let client = try await resolvedClient()
-            let createdComment = try await client.addComment(issueKey: key, text: trimmed)
+            let createdComment = try await client.addComment(
+                issueKey: key,
+                text: trimmed,
+                parentId: isReply ? normalizedParentId : nil
+            )
             if let existingDetail = item.detail {
                 var updatedComments = existingDetail.comments
                 updatedComments.append(createdComment)
@@ -405,7 +423,7 @@ public final class TicketDetailStore {
             }
             return true
         } catch {
-            item.errorMessage = "Couldn't post comment on \(key): \(error.localizedDescription)"
+            item.errorMessage = "Couldn't post \(isReply ? "reply" : "comment") on \(key): \(error.localizedDescription)"
             return false
         }
     }
@@ -433,7 +451,11 @@ public final class TicketDetailStore {
             )
             if let existingDetail = item.detail {
                 let replacedComments = existingDetail.comments.map { comment in
-                    comment.id == commentId ? updatedComment : comment
+                    guard comment.id == commentId else { return comment }
+                    if updatedComment.parentId == nil, let existingParent = comment.parentId {
+                        return updatedComment.updating(parentId: existingParent)
+                    }
+                    return updatedComment
                 }
                 item.detail = existingDetail.updating(
                     comments: replacedComments,
