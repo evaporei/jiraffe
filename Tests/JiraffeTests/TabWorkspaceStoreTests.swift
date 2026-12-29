@@ -113,4 +113,71 @@ struct TabWorkspaceStoreTests {
         #expect(reloaded.ticketTabs.map { $0.title } == ["DEMO-2", "DEMO-4", "DEMO-1", "DEMO-3"])
         #expect(reloaded.selectedTabID == "ticket-DEMO-4")
     }
+
+    @Test("Tracks back/forward page navigation history across Tempo, board, and ticket tabs")
+    @MainActor
+    func tracksBackAndForwardNavigationHistory() {
+        let store = TabWorkspaceStore(persistenceStore: .disabled)
+        let tempoID = store.tempoTabs[0].id
+        let boardID = store.boardTabs[0].id
+
+        #expect(!store.canGoBack)
+        #expect(!store.canGoForward)
+
+        // Syncing board metadata migrates board ID without polluting back history
+        store.syncPrimaryBoardTab(board: BoardSummary(id: 99, name: "Core Board", projectKey: "CORE"))
+        let syncedBoardID = "board-99"
+        #expect(store.selectedTabID == syncedBoardID)
+        #expect(!store.canGoBack)
+        #expect(syncedBoardID != boardID)
+
+        // Navigate: Board -> Tempo -> CORE-1 -> CORE-2
+        store.select(tempoID)
+        store.openTicket(key: "CORE-1", summary: "First ticket")
+        store.openTicket(key: "CORE-2", summary: "Second ticket")
+
+        #expect(store.canGoBack)
+        #expect(!store.canGoForward)
+        #expect(store.backTab?.id == "ticket-CORE-1")
+
+        // Back -> CORE-1 -> Tempo -> Board
+        store.goBack()
+        #expect(store.selectedTabID == "ticket-CORE-1")
+        #expect(store.canGoBack)
+        #expect(store.canGoForward)
+        #expect(store.backTab?.id == tempoID)
+        #expect(store.forwardTab?.id == "ticket-CORE-2")
+
+        store.goBack()
+        #expect(store.selectedTabID == tempoID)
+        #expect(store.backTab?.id == syncedBoardID)
+        #expect(store.forwardTab?.id == "ticket-CORE-1")
+
+        store.goBack()
+        #expect(store.selectedTabID == syncedBoardID)
+        #expect(!store.canGoBack)
+        #expect(store.canGoForward)
+        #expect(store.forwardTab?.id == tempoID)
+
+        // Forward -> Tempo -> CORE-1
+        store.goForward()
+        #expect(store.selectedTabID == tempoID)
+        store.goForward()
+        #expect(store.selectedTabID == "ticket-CORE-1")
+
+        // Branching with a new navigation clears forward history
+        store.openTicket(key: "CORE-3", summary: "Third ticket")
+        #expect(!store.canGoForward)
+        #expect(store.backTab?.id == "ticket-CORE-1")
+
+        // Closing a visited ticket removes it from history without leaving broken entries
+        store.closeTab("ticket-CORE-1")
+        #expect(store.selectedTabID == "ticket-CORE-3")
+        #expect(store.backTab?.id == tempoID)
+
+        // Closing the active ticket does not push the closed ticket onto backStack
+        store.closeTab("ticket-CORE-3")
+        #expect(store.selectedTabID == "ticket-CORE-2")
+        #expect(store.backTab?.id == tempoID)
+    }
 }

@@ -116,19 +116,36 @@ public struct CommentFocusRequest: Sendable, Equatable {
 @Observable
 public final class TabWorkspaceStore {
     public static let maxRecentTickets = 15
+    public static let maxNavigationHistory = 50
 
     public private(set) var tabs: [SidebarTab]
     public private(set) var recentTickets: [RecentTicket]
     public private(set) var pendingCommentFocus: CommentFocusRequest?
+    public private(set) var backStack: [SidebarTab.ID] = []
+    public private(set) var forwardStack: [SidebarTab.ID] = []
     public var selectedTabID: SidebarTab.ID? {
         didSet {
             guard !isHydrating, selectedTabID != oldValue else { return }
+            if !isNavigatingHistory, !isSuppressingHistory,
+               let oldValue,
+               tabs.contains(where: { $0.id == oldValue })
+            {
+                if backStack.last != oldValue {
+                    backStack.append(oldValue)
+                    if backStack.count > Self.maxNavigationHistory {
+                        backStack.removeFirst(backStack.count - Self.maxNavigationHistory)
+                    }
+                }
+                forwardStack.removeAll()
+            }
             persist()
         }
     }
 
     private let persistenceStore: PersistenceStore
     private var isHydrating = true
+    private var isNavigatingHistory = false
+    private var isSuppressingHistory = false
 
     public init(
         initialTabs: [SidebarTab]? = nil,
@@ -192,6 +209,96 @@ public final class TabWorkspaceStore {
     public func select(_ tabID: SidebarTab.ID) {
         guard tabs.contains(where: { $0.id == tabID }) else { return }
         selectedTabID = tabID
+    }
+
+    public var backTab: SidebarTab? {
+        for id in backStack.reversed() where id != selectedTabID {
+            if let match = tabs.first(where: { $0.id == id }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    public var forwardTab: SidebarTab? {
+        for id in forwardStack.reversed() where id != selectedTabID {
+            if let match = tabs.first(where: { $0.id == id }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    public var canGoBack: Bool {
+        backTab != nil
+    }
+
+    public var canGoForward: Bool {
+        forwardTab != nil
+    }
+
+    public func goBack() {
+        let current = selectedTabID
+        var targetID: SidebarTab.ID?
+        while let candidate = backStack.popLast() {
+            if candidate != current, tabs.contains(where: { $0.id == candidate }) {
+                targetID = candidate
+                break
+            }
+        }
+        guard let targetID else { return }
+        if let current, tabs.contains(where: { $0.id == current }), forwardStack.last != current {
+            forwardStack.append(current)
+            if forwardStack.count > Self.maxNavigationHistory {
+                forwardStack.removeFirst(forwardStack.count - Self.maxNavigationHistory)
+            }
+        }
+        isNavigatingHistory = true
+        selectedTabID = targetID
+        isNavigatingHistory = false
+    }
+
+    public func goForward() {
+        let current = selectedTabID
+        var targetID: SidebarTab.ID?
+        while let candidate = forwardStack.popLast() {
+            if candidate != current, tabs.contains(where: { $0.id == candidate }) {
+                targetID = candidate
+                break
+            }
+        }
+        guard let targetID else { return }
+        if let current, tabs.contains(where: { $0.id == current }), backStack.last != current {
+            backStack.append(current)
+            if backStack.count > Self.maxNavigationHistory {
+                backStack.removeFirst(backStack.count - Self.maxNavigationHistory)
+            }
+        }
+        isNavigatingHistory = true
+        selectedTabID = targetID
+        isNavigatingHistory = false
+    }
+
+    private func pruneNavigationHistory(removing removedID: SidebarTab.ID) {
+        backStack.removeAll { $0 == removedID }
+        forwardStack.removeAll { $0 == removedID }
+        backStack = collapseAdjacentDuplicates(backStack)
+        forwardStack = collapseAdjacentDuplicates(forwardStack)
+        while backStack.last == selectedTabID {
+            backStack.removeLast()
+        }
+        while forwardStack.last == selectedTabID {
+            forwardStack.removeLast()
+        }
+    }
+
+    private func collapseAdjacentDuplicates(_ items: [SidebarTab.ID]) -> [SidebarTab.ID] {
+        var result: [SidebarTab.ID] = []
+        result.reserveCapacity(items.count)
+        for item in items where result.last != item {
+            result.append(item)
+        }
+        return result
     }
 
     public var tempoTabs: [SidebarTab] {
@@ -363,6 +470,7 @@ public final class TabWorkspaceStore {
             let fallbackIndex = max(0, min(index - 1, tabs.count - 1))
             selectedTabID = tabs.indices.contains(fallbackIndex) ? tabs[fallbackIndex].id : nil
         }
+        pruneNavigationHistory(removing: tabID)
         persist()
     }
 
@@ -422,10 +530,17 @@ public final class TabWorkspaceStore {
             return false
         }) {
             guard tabs[index] != updated else { return }
-            let wasSelected = selectedTabID == tabs[index].id
+            let previousID = tabs[index].id
+            let wasSelected = selectedTabID == previousID
             tabs[index] = updated
+            if previousID != updated.id {
+                backStack = collapseAdjacentDuplicates(backStack.map { $0 == previousID ? updated.id : $0 })
+                forwardStack = collapseAdjacentDuplicates(forwardStack.map { $0 == previousID ? updated.id : $0 })
+            }
             if wasSelected {
+                isSuppressingHistory = true
                 selectedTabID = updated.id
+                isSuppressingHistory = false
             }
         } else {
             tabs.insert(updated, at: 0)

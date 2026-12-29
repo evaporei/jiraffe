@@ -29,6 +29,29 @@ struct WorkspaceView: View {
         } detail: {
             detailContent
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .toolbar {
+                    ToolbarItemGroup(placement: .navigation) {
+                        Button {
+                            tabStore.goBack()
+                        } label: {
+                            Label("Back", systemImage: "chevron.left")
+                        }
+                        .disabled(!tabStore.canGoBack)
+                        .help(
+                            tabStore.backTab.map { "Back to \($0.title) (⌘[)" } ?? "Back (⌘[)"
+                        )
+
+                        Button {
+                            tabStore.goForward()
+                        } label: {
+                            Label("Forward", systemImage: "chevron.right")
+                        }
+                        .disabled(!tabStore.canGoForward)
+                        .help(
+                            tabStore.forwardTab.map { "Forward to \($0.title) (⌘])" } ?? "Forward (⌘])"
+                        )
+                    }
+                }
         }
         .overlay {
             Group {

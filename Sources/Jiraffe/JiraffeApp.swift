@@ -69,19 +69,21 @@ enum JiraffeEntryPoint {
 
 final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
     var onCommandEqualsZoomIn: (@MainActor () -> Void)?
-    private var keyMonitor: Any?
+    var onNavigateBack: (@MainActor () -> Void)?
+    var onNavigateForward: (@MainActor () -> Void)?
+    private var eventMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         applyFallbackDockIconIfNeeded()
-        installZoomKeyMonitor()
+        installInputEventMonitor()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
         }
         PersistenceStore.flushPendingWrites()
     }
@@ -91,14 +93,25 @@ final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor
-    private func installZoomKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            // Handle `⌘=` (without Shift) as Zoom In alongside the menu item's `⌘+`.
-            if flags == .command, event.charactersIgnoringModifiers == "=" {
-                self?.onCommandEqualsZoomIn?()
-                return nil
+    private func installInputEventMonitor() {
+        guard eventMonitor == nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] event in
+            if event.type == .keyDown {
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                // Handle `⌘=` (without Shift) as Zoom In alongside the menu item's `⌘+`.
+                if flags == .command, event.charactersIgnoringModifiers == "=" {
+                    self?.onCommandEqualsZoomIn?()
+                    return nil
+                }
+            } else if event.type == .otherMouseDown {
+                // Support standard mouse side Back/Forward buttons (buttons 3 & 4).
+                if event.buttonNumber == 3 {
+                    self?.onNavigateBack?()
+                    return nil
+                } else if event.buttonNumber == 4 {
+                    self?.onNavigateForward?()
+                    return nil
+                }
             }
             return event
         }
@@ -183,6 +196,12 @@ struct JiraffeApp: App {
                 appDelegate.onCommandEqualsZoomIn = { [zoomController] in
                     zoomController.zoomIn()
                 }
+                appDelegate.onNavigateBack = { [tabStore] in
+                    tabStore.goBack()
+                }
+                appDelegate.onNavigateForward = { [tabStore] in
+                    tabStore.goForward()
+                }
             }
         }
         .defaultSize(width: 1260, height: 780)
@@ -260,6 +279,19 @@ struct JiraffeApp: App {
                     }
                 }
                 .keyboardShortcut("w", modifiers: .command)
+            }
+            CommandMenu("Navigate") {
+                Button("Back") {
+                    tabStore.goBack()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!tabStore.canGoBack)
+
+                Button("Forward") {
+                    tabStore.goForward()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!tabStore.canGoForward)
             }
             CommandMenu("Board") {
                 Button("Refresh") {
