@@ -639,9 +639,25 @@ struct TicketDetailView: View {
                 Text(comment.author?.displayName ?? "Unknown")
                     .font(metrics.font(12, weight: .semibold))
                 if let created = comment.created {
-                    Text(created.formatted(date: .abbreviated, time: .shortened))
-                        .font(metrics.caption)
-                        .foregroundStyle(.secondary)
+                    if let commentURL = commentBrowseURL(for: comment.id) {
+                        CommentDateLinkButton(
+                            dateText: created.formatted(date: .abbreviated, time: .shortened),
+                            onCopy: {
+                                copyToPasteboard(commentURL.absoluteString)
+                            }
+                        )
+                    } else {
+                        Text(created.formatted(date: .abbreviated, time: .shortened))
+                            .font(metrics.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let commentURL = commentBrowseURL(for: comment.id) {
+                    CommentDateLinkButton(
+                        dateText: nil,
+                        onCopy: {
+                            copyToPasteboard(commentURL.absoluteString)
+                        }
+                    )
                 }
                 if isEdited {
                     Text("(edited)")
@@ -2565,5 +2581,74 @@ private func highlightedPlainText(_ source: String, query: String) -> Text {
     var attributed = AttributedString(source)
     applyFindHighlight(to: &attributed, query: query)
     return Text(attributed)
+}
+
+private struct CommentDateLinkButton: View {
+    let dateText: String?
+    let onCopy: () -> Void
+
+    @Environment(ZoomController.self) private var zoomController
+    @State private var isHovered = false
+    @State private var didCopy = false
+    @State private var resetTask: Task<Void, Never>?
+
+    private var metrics: ZoomMetrics {
+        zoomController.metrics
+    }
+
+    var body: some View {
+        Button {
+            onCopy()
+            showCopiedFeedback()
+        } label: {
+            HStack(spacing: metrics.pt(4)) {
+                if let dateText {
+                    Text(dateText)
+                        .font(metrics.caption)
+                        .underline(isHovered)
+                        .foregroundStyle(isHovered ? Color.accentColor : .secondary)
+                }
+
+                if didCopy {
+                    HStack(spacing: metrics.pt(2)) {
+                        Image(systemName: "checkmark")
+                            .font(metrics.font(9.5, weight: .semibold))
+                        Text("Copied")
+                            .font(metrics.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(.green)
+                    .transition(.opacity)
+                } else {
+                    Image(systemName: "link")
+                        .font(metrics.font(10, weight: .medium))
+                        .foregroundStyle(isHovered ? Color.accentColor : Color(nsColor: .tertiaryLabelColor))
+                }
+            }
+            .padding(.horizontal, metrics.pt(3))
+            .padding(.vertical, metrics.pt(1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Copy link to comment")
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+        }
+    }
+
+    private func showCopiedFeedback() {
+        resetTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) {
+            didCopy = true
+        }
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.18)) {
+                didCopy = false
+            }
+        }
+    }
 }
 

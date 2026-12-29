@@ -65,6 +65,7 @@ public final class BacklogViewModel {
         self.credentialProvider = credentialProvider
         self.persistenceStore = persistenceStore
         self.clientFactory = clientFactory
+        self.activeConfig = try? credentialProvider.resolve()
 
         if let cachedSnapshot = persistenceStore.loadBoardSnapshot() {
             self.snapshot = cachedSnapshot
