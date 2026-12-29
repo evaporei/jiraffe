@@ -442,7 +442,7 @@ struct TempoTests {
         #expect(events.contains(where: { $0.kind == .commented }))
     }
 
-    @Test("TempoViewModel records and persists local Jiraffe ticket views with throttling")
+    @Test("TempoViewModel ignores passive tab views and persists real ticket edits with throttling")
     @MainActor
     func recordsAndPersistsLocalTicketActivity() throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -454,9 +454,21 @@ struct TempoTests {
         let t1 = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 10, minute: 5)))
         let t2 = t1.addingTimeInterval(120) // 2m later -> throttled
 
+        // Pre-seed a legacy `.viewed` event on disk and verify TempoViewModel purges it on init
+        persistence.saveTicketActivity([
+            TempoActivityEvent(issueKey: "DEMO-OLD", summary: "Just browsed", timestamp: t1, kind: .viewed)
+        ])
+
         let vm = TempoViewModel(initialDate: t1, persistenceStore: persistence)
-        vm.recordTicketActivity(key: "DEMO-77", issueId: 77, summary: "Investigate timeout", issueTypeName: "Bug", kind: .viewed, at: t1)
-        vm.recordTicketActivity(key: "DEMO-77", issueId: 77, summary: "Investigate timeout", issueTypeName: "Bug", kind: .viewed, at: t2)
+        #expect(vm.displayDays[0].suggestions.isEmpty)
+
+        // Passive `.viewed` recording must be ignored
+        vm.recordTicketActivity(key: "DEMO-TAB", issueId: 88, summary: "Open tab", issueTypeName: "Task", kind: .viewed, at: t1)
+        #expect(vm.displayDays[0].suggestions.isEmpty)
+
+        // Active edit activity is recorded and throttled cleanly
+        vm.recordTicketActivity(key: "DEMO-77", issueId: 77, summary: "Investigate timeout", issueTypeName: "Bug", kind: .edited, at: t1)
+        vm.recordTicketActivity(key: "DEMO-77", issueId: 77, summary: "Investigate timeout", issueTypeName: "Bug", kind: .edited, at: t2)
 
         #expect(vm.totalSuggestedSeconds == 900)
         #expect(vm.displayDays[0].suggestions.count == 1)
@@ -559,7 +571,7 @@ struct TempoTests {
             issueId: 10410,
             summary: "Fix retry loop",
             issueTypeName: "Bug",
-            kind: .viewed,
+            kind: .commented,
             at: monday
         )
         await vm.refresh()

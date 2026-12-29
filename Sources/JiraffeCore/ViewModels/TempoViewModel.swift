@@ -66,7 +66,16 @@ public final class TempoViewModel {
         self.persistenceStore = persistenceStore
         self.transport = transport
         self.demoMode = demoSnapshot != nil
-        self.localActivityEvents = demoSnapshot == nil ? persistenceStore.loadTicketActivity() : []
+        if demoSnapshot == nil {
+            let loaded = persistenceStore.loadTicketActivity()
+            let filtered = loaded.filter { $0.kind != .viewed }
+            self.localActivityEvents = filtered
+            if filtered.count != loaded.count {
+                persistenceStore.saveTicketActivity(filtered)
+            }
+        } else {
+            self.localActivityEvents = []
+        }
         self.favoriteIssues = demoSnapshot == nil ? persistenceStore.loadTempoFavorites() : []
         if let demoSnapshot {
             self.snapshot = demoSnapshot
@@ -166,46 +175,44 @@ public final class TempoViewModel {
         }
     }
 
-    /// Records a local Jira ticket interaction inside Jiraffe (opening/viewing a ticket,
-    /// editing a field/title/description, or posting a comment) so Tempo suggestions include
-    /// tickets you actively worked on in Jiraffe.
+    /// Records an active local Jira ticket interaction inside Jiraffe (editing a field/title/description
+    /// or posting a comment). Passive tab views (`.viewed`) are intentionally ignored so opening or
+    /// switching tabs never floods Tempo with spurious suggestions.
     public func recordTicketActivity(
         key: String,
         issueId: Int? = nil,
         summary: String? = nil,
         issueTypeName: String = "Task",
-        kind: TempoActivityEventKind = .viewed,
+        kind: TempoActivityEventKind = .edited,
         detail: String? = nil,
         at timestamp: Date = Date()
     ) {
-        guard !demoMode else { return }
+        guard !demoMode, kind != .viewed else { return }
         let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !normalizedKey.isEmpty else { return }
 
-        // Throttle repeated `.viewed` events on the same ticket within 10 minutes
-        if kind == .viewed {
-            if let recent = localActivityEvents.last(where: {
-                $0.issueKey == normalizedKey && $0.kind == .viewed
-            }), abs(timestamp.timeIntervalSince(recent.timestamp)) < Self.viewThrottleSeconds {
-                // Still refresh metadata if we now have a real summary
-                if let summary, !summary.isEmpty, recent.summary == recent.issueKey,
-                   let idx = localActivityEvents.lastIndex(where: { $0.id == recent.id })
-                {
-                    localActivityEvents[idx] = TempoActivityEvent(
-                        id: recent.id,
-                        issueKey: recent.issueKey,
-                        issueId: issueId ?? recent.issueId,
-                        summary: summary,
-                        issueTypeName: issueTypeName,
-                        timestamp: recent.timestamp,
-                        kind: recent.kind,
-                        detail: recent.detail
-                    )
-                    persistenceStore.saveTicketActivity(localActivityEvents)
-                    rebuildCurrentSnapshotSuggestions()
-                }
-                return
+        // Throttle repeated identical activity events on the same ticket within 10 minutes
+        if let recent = localActivityEvents.last(where: {
+            $0.issueKey == normalizedKey && $0.kind == kind
+        }), abs(timestamp.timeIntervalSince(recent.timestamp)) < Self.viewThrottleSeconds {
+            // Still refresh metadata if we now have a real summary
+            if let summary, !summary.isEmpty, recent.summary == recent.issueKey,
+               let idx = localActivityEvents.lastIndex(where: { $0.id == recent.id })
+            {
+                localActivityEvents[idx] = TempoActivityEvent(
+                    id: recent.id,
+                    issueKey: recent.issueKey,
+                    issueId: issueId ?? recent.issueId,
+                    summary: summary,
+                    issueTypeName: issueTypeName,
+                    timestamp: recent.timestamp,
+                    kind: recent.kind,
+                    detail: recent.detail
+                )
+                persistenceStore.saveTicketActivity(localActivityEvents)
+                rebuildCurrentSnapshotSuggestions()
             }
+            return
         }
 
         let resolvedSummary = (summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)

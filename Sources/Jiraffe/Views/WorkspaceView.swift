@@ -99,19 +99,6 @@ struct WorkspaceView: View {
                 tabStore.syncPrimaryBoardTab(board: board)
             }
         }
-        .onChange(of: tabStore.selectedTabID) { _, newTabID in
-            guard let newTabID,
-                  let tab = tabStore.tabs.first(where: { $0.id == newTabID }),
-                  case .ticket(let key) = tab.kind
-            else { return }
-            let cached = ticketDetailStore.existingEntry(for: key)
-            recordTicketView(
-                key: key,
-                issueId: (cached?.detail?.id ?? cached?.preview?.id).flatMap(Int.init),
-                summary: cached?.detail?.summary ?? cached?.preview?.summary ?? tab.subtitle,
-                issueTypeName: cached?.detail?.issueTypeName ?? cached?.preview?.issueTypeName ?? tab.issueTypeName ?? "Task"
-            )
-        }
     }
 
     private var sidebar: some View {
@@ -256,12 +243,6 @@ struct WorkspaceView: View {
                 },
                 onDetailLoaded: { detail in
                     tabStore.updateTicketTab(from: detail)
-                    recordTicketView(
-                        key: detail.key,
-                        issueId: Int(detail.id),
-                        summary: detail.summary,
-                        issueTypeName: detail.issueTypeName
-                    )
                 },
                 onCloseTab: { key in
                     closeTicketKey(key)
@@ -336,12 +317,6 @@ struct WorkspaceView: View {
                                     )
                                     if let loaded = ticketDetailStore.existingEntry(for: key)?.detail {
                                         tabStore.updateTicketTab(from: loaded)
-                                        recordTicketView(
-                                            key: loaded.key,
-                                            issueId: Int(loaded.id),
-                                            summary: loaded.summary,
-                                            issueTypeName: loaded.issueTypeName
-                                        )
                                     }
                                 }
                             } label: {
@@ -380,24 +355,8 @@ struct WorkspaceView: View {
         ticketDetailStore.evict(key: key)
     }
 
-    private func recordTicketView(key: String, issueId: Int?, summary: String?, issueTypeName: String) {
-        tempoViewModel.recordTicketActivity(
-            key: key,
-            issueId: issueId,
-            summary: summary,
-            issueTypeName: issueTypeName,
-            kind: .viewed
-        )
-    }
-
     private func openTicket(_ ticket: Ticket, commentID: String? = nil) {
         ticketDetailStore.seedPreview(ticket)
-        recordTicketView(
-            key: ticket.key,
-            issueId: Int(ticket.id),
-            summary: ticket.summary,
-            issueTypeName: ticket.issueTypeName
-        )
         tabStore.openTicket(ticket)
         if let commentID, !commentID.isEmpty {
             tabStore.focusComment(ticketKey: ticket.key, commentID: commentID)

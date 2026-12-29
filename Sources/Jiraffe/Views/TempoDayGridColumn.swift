@@ -192,11 +192,13 @@ struct TempoDayGridColumn: View {
                     }
                 }
                 .frame(width: cardWidth, height: cardHeight)
+                .clipped()
                 .offset(x: x, y: y + 1)
                 .zIndex(liveResize != nil ? 50 : 1)
             }
         }
         .frame(width: columnWidth, height: totalHeight)
+        .clipped()
         .coordinateSpace(name: columnCoordinateSpaceName)
         .overlay(alignment: .leading) {
             Rectangle()
