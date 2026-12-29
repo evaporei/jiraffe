@@ -17,10 +17,10 @@ struct WorkspaceView: View {
     var demoQuickOpenQuery: String = ""
     var demoFindQuery: String? = nil
 
-    private static let maxWarmTicketTabs = 5
+    @Environment(ZoomController.self) private var zoomController
+    @Environment(InspectorLayoutStore.self) private var inspectorLayoutStore
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var warmTicketKeys: [String] = []
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -94,18 +94,6 @@ struct WorkspaceView: View {
         .task {
             await viewModel.ensureConfigLoaded()
         }
-        .onAppear {
-            if case .ticket(let key) = tabStore.selectedTab?.kind {
-                touchWarmTicketTab(key)
-            }
-        }
-        .onChange(of: tabStore.tabs) { _, newTabs in
-            let openKeys = Set(newTabs.compactMap { tab -> String? in
-                if case .ticket(let key) = tab.kind { return key }
-                return nil
-            })
-            warmTicketKeys.removeAll { !openKeys.contains($0) }
-        }
         .onChange(of: viewModel.snapshot?.board) { _, newBoard in
             if let board = newBoard {
                 tabStore.syncPrimaryBoardTab(board: board)
@@ -116,7 +104,6 @@ struct WorkspaceView: View {
                   let tab = tabStore.tabs.first(where: { $0.id == newTabID }),
                   case .ticket(let key) = tab.kind
             else { return }
-            touchWarmTicketTab(key)
             let cached = ticketDetailStore.existingEntry(for: key)
             recordTicketView(
                 key: key,
@@ -227,68 +214,63 @@ struct WorkspaceView: View {
         return nil
     }
 
-    private var mountedTicketKeys: [String] {
-        var keys = warmTicketKeys
-        if let active = activeTicketKey, !keys.contains(active) {
-            keys.append(active)
-        }
-        // Keep ForEach order stable across LRU touches so switching between warm tabs never
-        // reorders ZStack NSView siblings or resets ScrollView offsets.
-        return keys.sorted()
+    private var openTicketKeys: Set<String> {
+        Set(tabStore.tabs.compactMap { tab in
+            if case .ticket(let key) = tab.kind { return key }
+            return nil
+        })
     }
 
     @ViewBuilder
     private var detailContent: some View {
         ZStack {
-            // Keep up to 5 recently visited open ticket tabs mounted so switching between
-            // heavy tickets (e.g. 50+ comments) is instant and preserves scroll position.
-            ForEach(mountedTicketKeys, id: \.self) { key in
-                let isActive = (activeTicketKey == key)
-                TicketDetailView(
-                    ticketKey: key,
-                    isActive: isActive,
-                    detailStore: ticketDetailStore,
-                    boardViewModel: viewModel,
-                    estimationFieldId: viewModel.snapshot?.estimationFieldId,
-                    browseURL: browseURL(forKey: key),
-                    pendingCommentFocus: isActive ? tabStore.pendingCommentFocus : nil,
-                    findTrigger: ticketFindTrigger,
-                    findNextTrigger: ticketFindNextTrigger,
-                    findPreviousTrigger: ticketFindPreviousTrigger,
-                    demoInitialFindQuery: isActive ? demoFindQuery : nil,
-                    onConsumeCommentFocus: {
-                        tabStore.clearPendingCommentFocus(for: key)
-                    },
-                    onOpenRelatedTicket: { relatedKey, relatedSummary, issueType, commentID in
-                        if relatedKey.caseInsensitiveCompare(key) == .orderedSame, let commentID {
-                            tabStore.focusComment(ticketKey: relatedKey, commentID: commentID)
-                        } else {
-                            tabStore.openTicket(
-                                key: relatedKey,
-                                summary: relatedSummary,
-                                issueTypeName: issueType,
-                                commentID: commentID
-                            )
-                        }
-                    },
-                    onDetailLoaded: { detail in
-                        tabStore.updateTicketTab(from: detail)
-                        recordTicketView(
-                            key: detail.key,
-                            issueId: Int(detail.id),
-                            summary: detail.summary,
-                            issueTypeName: detail.issueTypeName
+            // Host up to 5 recently visited open ticket tabs in independent AppKit NSHostingViews.
+            // Switching between warm tabs only flips `isHidden` (~2-3ms) with zero SwiftUI diffing
+            // or TextKit sizeThatFits probing across inactive tabs.
+            WarmTicketTabHostView(
+                activeTicketKey: activeTicketKey,
+                openTicketKeys: openTicketKeys,
+                detailStore: ticketDetailStore,
+                boardViewModel: viewModel,
+                zoomController: zoomController,
+                inspectorLayoutStore: inspectorLayoutStore,
+                pendingCommentFocus: tabStore.pendingCommentFocus,
+                findTrigger: ticketFindTrigger,
+                findNextTrigger: ticketFindNextTrigger,
+                findPreviousTrigger: ticketFindPreviousTrigger,
+                demoFindQuery: demoFindQuery,
+                onConsumeCommentFocus: { key in
+                    tabStore.clearPendingCommentFocus(for: key)
+                },
+                onOpenRelatedTicket: { sourceKey, relatedKey, relatedSummary, issueType, commentID in
+                    if relatedKey.caseInsensitiveCompare(sourceKey) == .orderedSame, let commentID {
+                        tabStore.focusComment(ticketKey: relatedKey, commentID: commentID)
+                    } else {
+                        tabStore.openTicket(
+                            key: relatedKey,
+                            summary: relatedSummary,
+                            issueTypeName: issueType,
+                            commentID: commentID
                         )
-                    },
-                    onCloseTab: {
-                        closeTicketKey(key)
                     }
-                )
-                .opacity(isActive ? 1 : 0)
-                .allowsHitTesting(isActive)
-                .accessibilityHidden(!isActive)
-                .zIndex(isActive ? 1 : 0)
-            }
+                },
+                onDetailLoaded: { detail in
+                    tabStore.updateTicketTab(from: detail)
+                    recordTicketView(
+                        key: detail.key,
+                        issueId: Int(detail.id),
+                        summary: detail.summary,
+                        issueTypeName: detail.issueTypeName
+                    )
+                },
+                onCloseTab: { key in
+                    closeTicketKey(key)
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(activeTicketKey != nil)
+            .accessibilityHidden(activeTicketKey == nil)
+            .zIndex(activeTicketKey != nil ? 1 : 0)
 
             switch tabStore.selectedTab?.kind {
             case .tempo:
@@ -393,16 +375,7 @@ struct WorkspaceView: View {
         }
     }
 
-    private func touchWarmTicketTab(_ key: String) {
-        warmTicketKeys.removeAll { $0 == key }
-        warmTicketKeys.append(key)
-        if warmTicketKeys.count > Self.maxWarmTicketTabs {
-            warmTicketKeys.removeFirst(warmTicketKeys.count - Self.maxWarmTicketTabs)
-        }
-    }
-
     private func closeTicketKey(_ key: String) {
-        warmTicketKeys.removeAll { $0 == key }
         tabStore.closeTab("ticket-\(key)")
         ticketDetailStore.evict(key: key)
     }
@@ -522,6 +495,270 @@ private struct SidebarTabRowView: View {
                     .font(metrics.font(12.5))
                     .foregroundStyle(IssueTypeIconView.fallbackColor(for: tab.issueTypeName ?? ""))
             }
+        }
+    }
+}
+
+// MARK: - AppKit Warm Ticket Tab Host (Instant Tab Switching)
+
+private struct HostedTicketTabRoot: View {
+    let zoomController: ZoomController
+    let inspectorLayoutStore: InspectorLayoutStore
+    let content: TicketDetailView
+
+    var body: some View {
+        content
+            .environment(zoomController)
+            .environment(\.zoomMetrics, zoomController.metrics)
+            .environment(inspectorLayoutStore)
+    }
+}
+
+private struct WarmTicketTabHostView: NSViewRepresentable {
+    let activeTicketKey: String?
+    let openTicketKeys: Set<String>
+    let detailStore: TicketDetailStore
+    let boardViewModel: BacklogViewModel
+    let zoomController: ZoomController
+    let inspectorLayoutStore: InspectorLayoutStore
+    let pendingCommentFocus: CommentFocusRequest?
+    let findTrigger: UUID
+    let findNextTrigger: UUID
+    let findPreviousTrigger: UUID
+    let demoFindQuery: String?
+    let onConsumeCommentFocus: (String) -> Void
+    let onOpenRelatedTicket: (String, String, String?, String, String?) -> Void
+    let onDetailLoaded: (TicketDetail) -> Void
+    let onCloseTab: (String) -> Void
+
+    func makeNSView(context: Context) -> WarmTicketTabContainerNSView {
+        let container = WarmTicketTabContainerNSView(
+            initialFindTrigger: findTrigger,
+            initialFindNextTrigger: findNextTrigger,
+            initialFindPreviousTrigger: findPreviousTrigger
+        )
+        apply(to: container)
+        return container
+    }
+
+    func updateNSView(_ nsView: WarmTicketTabContainerNSView, context: Context) {
+        apply(to: nsView)
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: WarmTicketTabContainerNSView,
+        context: Context
+    ) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    private func apply(to container: WarmTicketTabContainerNSView) {
+        container.update(
+            activeTicketKey: activeTicketKey,
+            openTicketKeys: openTicketKeys,
+            pendingCommentFocus: pendingCommentFocus,
+            findTrigger: findTrigger,
+            findNextTrigger: findNextTrigger,
+            findPreviousTrigger: findPreviousTrigger,
+            makeSlotView: { key, controller in
+                HostedTicketTabRoot(
+                    zoomController: zoomController,
+                    inspectorLayoutStore: inspectorLayoutStore,
+                    content: TicketDetailView(
+                        ticketKey: key,
+                        tabController: controller,
+                        detailStore: detailStore,
+                        boardViewModel: boardViewModel,
+                        demoInitialFindQuery: demoFindQuery,
+                        onConsumeCommentFocus: {
+                            onConsumeCommentFocus(key)
+                        },
+                        onOpenRelatedTicket: { relatedKey, relatedSummary, issueType, commentID in
+                            onOpenRelatedTicket(key, relatedKey, relatedSummary, issueType, commentID)
+                        },
+                        onDetailLoaded: onDetailLoaded,
+                        onCloseTab: {
+                            onCloseTab(key)
+                        }
+                    )
+                )
+            }
+        )
+    }
+}
+
+@MainActor
+private final class WarmTicketTabContainerNSView: NSView {
+    private static let maxWarmTicketTabs = 5
+
+    private final class Slot {
+        let controller: TicketTabController
+        let hostingView: NSHostingView<HostedTicketTabRoot>
+
+        init(controller: TicketTabController, hostingView: NSHostingView<HostedTicketTabRoot>) {
+            self.controller = controller
+            self.hostingView = hostingView
+        }
+    }
+
+    private var slots: [String: Slot] = [:]
+    private var lruKeys: [String] = []
+    private var activeKey: String?
+    private var lastFindTrigger: UUID
+    private var lastFindNextTrigger: UUID
+    private var lastFindPreviousTrigger: UUID
+
+    init(
+        initialFindTrigger: UUID,
+        initialFindNextTrigger: UUID,
+        initialFindPreviousTrigger: UUID
+    ) {
+        self.lastFindTrigger = initialFindTrigger
+        self.lastFindNextTrigger = initialFindNextTrigger
+        self.lastFindPreviousTrigger = initialFindPreviousTrigger
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func layout() {
+        super.layout()
+        if let activeKey, let slot = slots[activeKey], slot.hostingView.frame != bounds {
+            slot.hostingView.frame = bounds
+        }
+    }
+
+    func update(
+        activeTicketKey: String?,
+        openTicketKeys: Set<String>,
+        pendingCommentFocus: CommentFocusRequest?,
+        findTrigger: UUID,
+        findNextTrigger: UUID,
+        findPreviousTrigger: UUID,
+        makeSlotView: (String, TicketTabController) -> HostedTicketTabRoot
+    ) {
+        // 1. Immediately evict any closed ticket tabs
+        let closedKeys = slots.keys.filter { !openTicketKeys.contains($0) }
+        for key in closedKeys {
+            evictSlot(forKey: key)
+        }
+
+        // 2. Switch active slot via pure AppKit `isHidden` toggle (zero SwiftUI diffing)
+        if activeKey != activeTicketKey {
+            if let prevKey = activeKey, let prevSlot = slots[prevKey] {
+                if let responder = window?.firstResponder as? NSView,
+                   responder.isDescendant(of: prevSlot.hostingView)
+                {
+                    window?.makeFirstResponder(nil)
+                }
+                prevSlot.hostingView.isHidden = true
+                prevSlot.controller.isActive = false
+            }
+
+            if let nextKey = activeTicketKey {
+                if let existing = slots[nextKey] {
+                    if existing.hostingView.frame != bounds {
+                        existing.hostingView.frame = bounds
+                    }
+                    existing.hostingView.isHidden = false
+                    existing.controller.isActive = true
+                } else {
+                    let initialFocus = matchingFocus(pendingCommentFocus, for: nextKey)
+                    let controller = TicketTabController(
+                        isActive: true,
+                        pendingCommentFocus: initialFocus
+                    )
+                    let hostingView = NSHostingView(rootView: makeSlotView(nextKey, controller))
+                    hostingView.sizingOptions = []
+                    hostingView.frame = bounds
+                    addSubview(hostingView)
+                    slots[nextKey] = Slot(controller: controller, hostingView: hostingView)
+                }
+
+                lruKeys.removeAll { $0 == nextKey }
+                lruKeys.append(nextKey)
+                while lruKeys.count > Self.maxWarmTicketTabs {
+                    if let victim = lruKeys.first(where: { $0 != nextKey }) {
+                        evictSlot(forKey: victim)
+                    } else {
+                        break
+                    }
+                }
+                isHidden = false
+            } else {
+                isHidden = true
+            }
+
+            activeKey = activeTicketKey
+        } else {
+            isHidden = (activeTicketKey == nil)
+        }
+
+        // 3. Route pending comment focus only to the matching slot
+        if let focus = pendingCommentFocus {
+            for (key, slot) in slots {
+                let target: CommentFocusRequest? =
+                    focus.ticketKey.caseInsensitiveCompare(key) == .orderedSame ? focus : nil
+                if slot.controller.pendingCommentFocus != target {
+                    slot.controller.pendingCommentFocus = target
+                }
+            }
+        } else {
+            for slot in slots.values where slot.controller.pendingCommentFocus != nil {
+                slot.controller.pendingCommentFocus = nil
+            }
+        }
+
+        // 4. Route Cmd+F / Cmd+G / Shift+Cmd+G exclusively to the active slot
+        if findTrigger != lastFindTrigger {
+            lastFindTrigger = findTrigger
+            if let activeKey {
+                slots[activeKey]?.controller.findTrigger = findTrigger
+            }
+        }
+        if findNextTrigger != lastFindNextTrigger {
+            lastFindNextTrigger = findNextTrigger
+            if let activeKey {
+                slots[activeKey]?.controller.findNextTrigger = findNextTrigger
+            }
+        }
+        if findPreviousTrigger != lastFindPreviousTrigger {
+            lastFindPreviousTrigger = findPreviousTrigger
+            if let activeKey {
+                slots[activeKey]?.controller.findPreviousTrigger = findPreviousTrigger
+            }
+        }
+    }
+
+    private func matchingFocus(_ focus: CommentFocusRequest?, for key: String) -> CommentFocusRequest? {
+        guard let focus, focus.ticketKey.caseInsensitiveCompare(key) == .orderedSame else {
+            return nil
+        }
+        return focus
+    }
+
+    private func evictSlot(forKey key: String) {
+        if let slot = slots.removeValue(forKey: key) {
+            if let responder = window?.firstResponder as? NSView,
+               responder.isDescendant(of: slot.hostingView)
+            {
+                window?.makeFirstResponder(nil)
+            }
+            slot.controller.isActive = false
+            slot.hostingView.removeFromSuperview()
+        }
+        lruKeys.removeAll { $0 == key }
+        if activeKey == key {
+            activeKey = nil
         }
     }
 }

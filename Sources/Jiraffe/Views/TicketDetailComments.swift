@@ -9,7 +9,7 @@ struct TicketCommentsSectionView: View {
     private static let batchStepSize = 12
 
     let ticketKey: String
-    let isTabActive: Bool
+    let tabController: TicketTabController
     let hasLoadedDetail: Bool
     let comments: [TicketComment]
     let isPostingComment: Bool
@@ -27,12 +27,6 @@ struct TicketCommentsSectionView: View {
     @Environment(\.zoomMetrics) private var metrics
     @State private var visibleCommentCount: Int = TicketCommentsSectionView.initialBatchSize
 
-    private struct BatchTaskKey: Equatable {
-        let isTabActive: Bool
-        let totalCount: Int
-        let forceShowAll: Bool
-    }
-
     private var forceShowAll: Bool {
         !activeFindQuery.isEmpty || highlightedCommentID != nil || hasPendingCommentFocus
     }
@@ -42,17 +36,12 @@ struct TicketCommentsSectionView: View {
         let displayedComments = effectiveCount < comments.count ? Array(comments.prefix(effectiveCount)) : comments
         let remainingCount = max(0, comments.count - displayedComments.count)
         let lastID = displayedComments.last?.id
-        let batchKey = BatchTaskKey(
-            isTabActive: isTabActive,
-            totalCount: comments.count,
-            forceShowAll: forceShowAll
-        )
 
         TicketDetailCard(title: "Comments (\(comments.count))", systemImage: "bubble.left.and.bubble.right") {
             VStack(alignment: .leading, spacing: metrics.pt(14)) {
                 TicketCommentComposerView(
                     isPostingComment: isPostingComment,
-                    isBlockedByInlineEditor: !isTabActive || activeInlineEditorCount > 0,
+                    isBlockedByInlineEditor: activeInlineEditorCount > 0,
                     onSubmit: onAddComment
                 )
 
@@ -68,13 +57,11 @@ struct TicketCommentsSectionView: View {
 
                     // Mount comments progressively in small batches inside a VStack so frame 1 stays
                     // non-blocking without hitting macOS ScrollView + clipped LazyVStack height glitches.
-                    let rowShortcutsEnabled = isTabActive || activeInlineEditorCount == 0
                     VStack(alignment: .leading, spacing: metrics.pt(14)) {
                         ForEach(displayedComments) { comment in
                             TicketCommentRowView(
                                 comment: comment,
                                 canEdit: canEditComment(comment),
-                                canSubmitShortcuts: rowShortcutsEnabled,
                                 isSaving: updatingCommentIDs.contains(comment.id),
                                 isAnchorHighlighted: highlightedCommentID == comment.id,
                                 isFindHighlighted: activeFindScrollTargetID == "comment-\(comment.id)",
@@ -102,23 +89,46 @@ struct TicketCommentsSectionView: View {
                                 Spacer()
                             }
                             .padding(.top, metrics.pt(4))
+                            .background {
+                                CommentBatchProgressDriver(
+                                    tabController: tabController,
+                                    totalCount: comments.count,
+                                    visibleCount: $visibleCommentCount,
+                                    stepSize: Self.batchStepSize
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        .task(id: batchKey) {
-            if forceShowAll {
+        .onChange(of: forceShowAll) { _, shouldShowAll in
+            if shouldShowAll && visibleCommentCount < comments.count {
                 visibleCommentCount = comments.count
-                return
-            }
-            guard isTabActive, visibleCommentCount < comments.count else { return }
-            while visibleCommentCount < comments.count {
-                try? await Task.sleep(for: .milliseconds(35))
-                guard !Task.isCancelled else { return }
-                visibleCommentCount = min(comments.count, visibleCommentCount + Self.batchStepSize)
             }
         }
+    }
+}
+
+/// Isolated zero-size helper that observes `tabController.isActive` ONLY while comments are still
+/// streaming in, so switching between warm tabs never invalidates `TicketCommentsSectionView.body`.
+private struct CommentBatchProgressDriver: View {
+    let tabController: TicketTabController
+    let totalCount: Int
+    @Binding var visibleCount: Int
+    let stepSize: Int
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .task(id: tabController.isActive) {
+                guard tabController.isActive else { return }
+                while visibleCount < totalCount {
+                    try? await Task.sleep(for: .milliseconds(35))
+                    guard !Task.isCancelled else { return }
+                    visibleCount = min(totalCount, visibleCount + stepSize)
+                }
+            }
     }
 }
 
@@ -223,7 +233,6 @@ private struct TicketCommentComposerView: View {
 private struct TicketCommentRowView: View {
     let comment: TicketComment
     let canEdit: Bool
-    let canSubmitShortcuts: Bool
     let isSaving: Bool
     let isAnchorHighlighted: Bool
     let isFindHighlighted: Bool
@@ -282,9 +291,7 @@ private struct TicketCommentRowView: View {
             }
 
             if isEditing {
-                let canSave = !editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && !isSaving
-                    && canSubmitShortcuts
+                let canSave = !editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
 
                 VStack(alignment: .leading, spacing: metrics.pt(8)) {
                     TextEditor(text: $editingText)

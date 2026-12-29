@@ -104,7 +104,7 @@ private struct RichBlocksAppKitView: NSViewRepresentable {
                 return nsView.measuredSize(forWidth: width)
             }
         }
-        let fallbackWidth = nsView.bounds.width > 1 ? nsView.bounds.width : 560
+        let fallbackWidth = nsView.bounds.width > 1 ? nsView.bounds.width : RichDocumentTextView.lastKnownWidth
         return nsView.measuredSize(forWidth: fallbackWidth)
     }
 
@@ -209,15 +209,12 @@ private struct RichDocument {
 // MARK: - Custom TextKit 1 NSTextView
 
 private final class RichDocumentTextView: NSTextView {
-    private static var lastKnownWidth: CGFloat = 560
+    fileprivate static var lastKnownWidth: CGFloat = 560
 
     private var decorations: [RichDocument.DecorationSpan] = []
     private var blockRanges: [String: NSRange] = [:]
     private var zoomScale: CGFloat = 1.0
-    private var documentRevision: Int = 0
-    private var cachedMeasuredRevision: Int = -1
-    private var cachedMeasuredWidth: CGFloat = -1
-    private var cachedMeasuredSize: CGSize = .zero
+    private var cachedSizesByHalfPointWidth: [Int: CGSize] = [:]
 
     static func makeTextKit1() -> RichDocumentTextView {
         let textStorage = NSTextStorage()
@@ -278,8 +275,7 @@ private final class RichDocumentTextView: NSTextView {
         if window != nil, let textContainer {
             layoutManager?.ensureLayout(for: textContainer)
         }
-        documentRevision &+= 1
-        cachedMeasuredRevision = -1
+        cachedSizesByHalfPointWidth.removeAll(keepingCapacity: true)
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
@@ -297,8 +293,9 @@ private final class RichDocumentTextView: NSTextView {
     }
 
     func measuredSize(forWidth width: CGFloat) -> CGSize {
-        if cachedMeasuredRevision == documentRevision, abs(cachedMeasuredWidth - width) <= 0.5 {
-            return cachedMeasuredSize
+        let widthBucket = Int((width * 2).rounded())
+        if let cached = cachedSizesByHalfPointWidth[widthBucket] {
+            return cached
         }
         guard let textContainer, let layoutManager else {
             return CGSize(width: width, height: 1)
@@ -317,9 +314,10 @@ private final class RichDocumentTextView: NSTextView {
         layoutManager.ensureLayout(for: textContainer)
         let usedRect = layoutManager.usedRect(for: textContainer)
         let size = CGSize(width: width, height: max(1, ceil(usedRect.height + inset.height * 2)))
-        cachedMeasuredRevision = documentRevision
-        cachedMeasuredWidth = width
-        cachedMeasuredSize = size
+        if cachedSizesByHalfPointWidth.count >= 16 {
+            cachedSizesByHalfPointWidth.removeAll(keepingCapacity: true)
+        }
+        cachedSizesByHalfPointWidth[widthBucket] = size
         return size
     }
 

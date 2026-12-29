@@ -1,18 +1,31 @@
 import AppKit
 import JiraffeCore
+import Observation
 import SwiftUI
+
+/// Per-tab controller owned by `WarmTicketTabContainerNSView` so commands (`⌘F`, `⌘G`, `⇧⌘G`,
+/// comment deep-links, and comment batch pause/resume) reach only the target tab's hosted
+/// `TicketDetailView` without replacing `rootView` or re-evaluating inactive tabs.
+@MainActor
+@Observable
+final class TicketTabController {
+    var isActive: Bool
+    var findTrigger = UUID()
+    var findNextTrigger = UUID()
+    var findPreviousTrigger = UUID()
+    var pendingCommentFocus: CommentFocusRequest?
+
+    init(isActive: Bool, pendingCommentFocus: CommentFocusRequest? = nil) {
+        self.isActive = isActive
+        self.pendingCommentFocus = pendingCommentFocus
+    }
+}
 
 struct TicketDetailView: View {
     let ticketKey: String
-    var isActive: Bool = true
+    let tabController: TicketTabController
     @Bindable var detailStore: TicketDetailStore
     @Bindable var boardViewModel: BacklogViewModel
-    let estimationFieldId: String?
-    let browseURL: URL?
-    let pendingCommentFocus: CommentFocusRequest?
-    let findTrigger: UUID
-    let findNextTrigger: UUID
-    let findPreviousTrigger: UUID
     var demoInitialFindQuery: String? = nil
     let onConsumeCommentFocus: () -> Void
     let onOpenRelatedTicket: (String, String?, String, String?) -> Void
@@ -51,6 +64,10 @@ struct TicketDetailView: View {
 
     private var issueTypeName: String {
         entry?.detail?.issueTypeName ?? entry?.preview?.issueTypeName ?? "Task"
+    }
+
+    private var estimationFieldId: String? {
+        boardViewModel.snapshot?.estimationFieldId
     }
 
     private struct FindTaskKey: Equatable {
@@ -115,7 +132,7 @@ struct TicketDetailView: View {
                     }
                     attemptPendingCommentScroll(using: scrollProxy)
                 }
-                .onChange(of: pendingCommentFocus) { _, _ in
+                .onChange(of: tabController.pendingCommentFocus) { _, _ in
                     attemptPendingCommentScroll(using: scrollProxy)
                 }
                 .onChange(of: currentEntry?.detail?.comments) { _, _ in
@@ -126,21 +143,15 @@ struct TicketDetailView: View {
                         attemptPendingCommentScroll(using: scrollProxy)
                     }
                 }
-                .onChange(of: isActive) { _, active in
-                    if !active {
-                        isFindFieldFocused = false
-                    }
-                }
-                .onChange(of: findTrigger) { _, _ in
-                    guard isActive else { return }
+                .onChange(of: tabController.findTrigger) { _, _ in
                     openFindBar()
                 }
-                .onChange(of: findNextTrigger) { _, _ in
-                    guard isActive, isFindBarVisible else { return }
+                .onChange(of: tabController.findNextTrigger) { _, _ in
+                    guard isFindBarVisible else { return }
                     stepFindMatch(delta: 1, scrollProxy: scrollProxy)
                 }
-                .onChange(of: findPreviousTrigger) { _, _ in
-                    guard isActive, isFindBarVisible else { return }
+                .onChange(of: tabController.findPreviousTrigger) { _, _ in
+                    guard isFindBarVisible else { return }
                     stepFindMatch(delta: -1, scrollProxy: scrollProxy)
                 }
                 .task(id: findKey) {
@@ -275,7 +286,6 @@ struct TicketDetailView: View {
                 isLoadingInitial: (currentEntry?.isLoading == true) && detail == nil,
                 isEditable: detail != nil,
                 isSaving: updatingFields.contains("description"),
-                canSubmitShortcuts: isActive || activeInlineEditorCount == 0,
                 highlightQuery: activeFindQuery,
                 blockIDPrefix: "desc",
                 activeScrollTargetID: activeFindScrollTargetID,
@@ -299,7 +309,6 @@ struct TicketDetailView: View {
                             isLoadingInitial: false,
                             isEditable: true,
                             isSaving: updatingFields.contains(field.id),
-                            canSubmitShortcuts: isActive || activeInlineEditorCount == 0,
                             highlightQuery: activeFindQuery,
                             blockIDPrefix: "rf-\(field.id)",
                             activeScrollTargetID: activeFindScrollTargetID,
@@ -370,13 +379,13 @@ struct TicketDetailView: View {
             // Comments (progressively batched inside VStack, isolated composer & per-row edit state)
             TicketCommentsSectionView(
                 ticketKey: ticketKey,
-                isTabActive: isActive,
+                tabController: tabController,
                 hasLoadedDetail: detail != nil,
                 comments: detail?.commentsNewestFirst ?? [],
                 isPostingComment: currentEntry?.isPostingComment == true,
                 updatingCommentIDs: currentEntry?.updatingCommentIDs ?? [],
                 highlightedCommentID: highlightedCommentID,
-                hasPendingCommentFocus: pendingCommentFocus?.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame,
+                hasPendingCommentFocus: tabController.pendingCommentFocus?.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame,
                 activeFindQuery: activeFindQuery,
                 activeFindScrollTargetID: activeFindScrollTargetID,
                 activeInlineEditorCount: $activeInlineEditorCount,
@@ -433,7 +442,7 @@ struct TicketDetailView: View {
     }
 
     private func attemptPendingCommentScroll(using scrollProxy: ScrollViewProxy) {
-        guard let request = pendingCommentFocus,
+        guard let request = tabController.pendingCommentFocus,
               request.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame
         else {
             return

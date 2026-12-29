@@ -305,7 +305,6 @@ struct EditableRichTextCardView: View {
     let isLoadingInitial: Bool
     let isEditable: Bool
     let isSaving: Bool
-    var canSubmitShortcuts: Bool = true
     let highlightQuery: String
     let blockIDPrefix: String
     let activeScrollTargetID: String?
@@ -383,7 +382,7 @@ struct EditableRichTextCardView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(isSaving || !canSubmitShortcuts)
+                        .disabled(isSaving)
                     }
                 }
             } else if isLoadingInitial {
