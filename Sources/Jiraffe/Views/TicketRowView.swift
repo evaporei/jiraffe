@@ -16,8 +16,7 @@ struct TicketRowEditCallbacks {
 
 struct TicketRowView: View {
     let ticket: Ticket
-    let currentSectionID: String
-    let moveDestinations: [BacklogSection]
+    let otherMoveDestinations: [SectionDestination]
     let isSelected: Bool
     let isUpdating: Bool
     let browseURL: URL?
@@ -27,14 +26,10 @@ struct TicketRowView: View {
     let onMoveToSection: (String) -> Void
     let onBeginDrag: () -> Void
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
     @State private var isTextHovered = false
     @State private var isEditButtonHovered = false
-    @State private var isStatusHovered = false
-    @State private var isPriorityHovered = false
-    @State private var isPointsHovered = false
-    @State private var isAssigneeHovered = false
 
     @State private var isEditingSummary = false
     @State private var draftSummary = ""
@@ -44,10 +39,6 @@ struct TicketRowView: View {
     @State private var showPriorityPopover = false
     @State private var showPointsPopover = false
     @State private var showAssigneePopover = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     var body: some View {
         HStack(alignment: isEditingSummary ? .top : .center, spacing: metrics.pt(12)) {
@@ -123,31 +114,23 @@ struct TicketRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Status (inline editable)
-            Button {
-                onSelect()
-                showStatusPopover = true
-            } label: {
+            // Status (inline editable — isolated hover state)
+            InlineEditableCellButton(
+                isPresented: $showStatusPopover,
+                width: metrics.statusColumnWidth,
+                alignment: .leading,
+                horizontalPadding: metrics.pt(3),
+                onActivate: onSelect
+            ) { isCellHovered in
                 HStack(spacing: metrics.pt(4)) {
                     StatusBadgeView(status: ticket.status)
-                    if isStatusHovered || showStatusPopover {
+                    if isCellHovered || showStatusPopover {
                         Image(systemName: "chevron.up.chevron.down")
                             .font(metrics.font(8.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.vertical, metrics.pt(2))
-                .padding(.horizontal, metrics.pt(3))
-                .background(
-                    (isStatusHovered || showStatusPopover) ? Color.primary.opacity(0.06) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: metrics.pt(6))
-                )
-                .frame(width: metrics.statusColumnWidth, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isStatusHovered = $0 }
-            .popover(isPresented: $showStatusPopover, arrowEdge: .bottom) {
+            } popover: {
                 StatusEditorPopover(
                     currentStatusName: ticket.status.name,
                     fetchTransitions: {
@@ -159,27 +142,19 @@ struct TicketRowView: View {
                 )
             }
 
-            // Priority (inline editable)
-            Button {
-                onSelect()
-                showPriorityPopover = true
-            } label: {
+            // Priority (inline editable — isolated hover state)
+            InlineEditableCellButton(
+                isPresented: $showPriorityPopover,
+                width: metrics.priorityColumnWidth,
+                alignment: .center,
+                horizontalPadding: metrics.pt(4),
+                onActivate: onSelect
+            ) { _ in
                 PriorityIconView(
                     priorityName: ticket.priorityName,
                     showsHoverTooltip: !showPriorityPopover
                 )
-                .padding(.horizontal, metrics.pt(4))
-                .padding(.vertical, metrics.pt(2))
-                .background(
-                    (isPriorityHovered || showPriorityPopover) ? Color.primary.opacity(0.06) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: metrics.pt(6))
-                )
-                .frame(width: metrics.priorityColumnWidth, alignment: .center)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isPriorityHovered = $0 }
-            .popover(isPresented: $showPriorityPopover, arrowEdge: .bottom) {
+            } popover: {
                 PriorityEditorPopover(
                     currentPriorityName: ticket.priorityName,
                     priorities: editCallbacks.availablePriorities,
@@ -189,24 +164,16 @@ struct TicketRowView: View {
                 )
             }
 
-            // Story Points (inline editable)
-            Button {
-                onSelect()
-                showPointsPopover = true
-            } label: {
+            // Story Points (inline editable — isolated hover state)
+            InlineEditableCellButton(
+                isPresented: $showPointsPopover,
+                width: metrics.pointsColumnWidth,
+                alignment: .center,
+                horizontalPadding: metrics.pt(4),
+                onActivate: onSelect
+            ) { _ in
                 StoryPointsBadgeView(formattedPoints: ticket.formattedStoryPoints)
-                    .padding(.horizontal, metrics.pt(4))
-                    .padding(.vertical, metrics.pt(2))
-                    .background(
-                        (isPointsHovered || showPointsPopover) ? Color.primary.opacity(0.06) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: metrics.pt(6))
-                    )
-                    .frame(width: metrics.pointsColumnWidth, alignment: .center)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isPointsHovered = $0 }
-            .popover(isPresented: $showPointsPopover, arrowEdge: .bottom) {
+            } popover: {
                 StoryPointsEditorPopover(
                     currentPoints: ticket.storyPoints,
                     onSave: { points in
@@ -215,24 +182,16 @@ struct TicketRowView: View {
                 )
             }
 
-            // Assignee (inline editable)
-            Button {
-                onSelect()
-                showAssigneePopover = true
-            } label: {
+            // Assignee (inline editable — isolated hover state)
+            InlineEditableCellButton(
+                isPresented: $showAssigneePopover,
+                width: metrics.assigneeColumnWidth,
+                alignment: .leading,
+                horizontalPadding: metrics.pt(4),
+                onActivate: onSelect
+            ) { _ in
                 assigneeColumn
-                    .padding(.horizontal, metrics.pt(4))
-                    .padding(.vertical, metrics.pt(2))
-                    .background(
-                        (isAssigneeHovered || showAssigneePopover) ? Color.primary.opacity(0.06) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: metrics.pt(6))
-                    )
-                    .frame(width: metrics.assigneeColumnWidth, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isAssigneeHovered = $0 }
-            .popover(isPresented: $showAssigneePopover, arrowEdge: .bottom) {
+            } popover: {
                 AssigneeEditorPopover(
                     currentAssignee: ticket.assignee,
                     boardAssignees: editCallbacks.boardAssignees,
@@ -262,13 +221,13 @@ struct TicketRowView: View {
         .onTapGesture {
             onSelect()
         }
-        .modifier(ConditionalDraggableModifier(isEnabled: !isEditingSummary, payload: ticket.key) {
+        .draggable(isEditingSummary ? "" : ticket.key) {
             dragPreview
                 .onAppear {
                     onSelect()
                     onBeginDrag()
                 }
-        })
+        }
         .contextMenu {
             Button("Open in Tab") {
                 onOpenTicket(ticket)
@@ -279,12 +238,11 @@ struct TicketRowView: View {
             }
             .disabled(browseURL == nil)
 
-            let otherSections = moveDestinations.filter { $0.id != currentSectionID }
-            if !otherSections.isEmpty {
+            if !otherMoveDestinations.isEmpty {
                 Divider()
 
                 Menu("Move to") {
-                    ForEach(otherSections) { destination in
+                    ForEach(otherMoveDestinations) { destination in
                         Button(destination.title) {
                             onMoveToSection(destination.id)
                         }
@@ -479,28 +437,43 @@ struct TicketRowView: View {
     }
 }
 
-private struct ConditionalDraggableModifier<Preview: View>: ViewModifier {
-    let isEnabled: Bool
-    let payload: String
-    @ViewBuilder let preview: () -> Preview
+private struct InlineEditableCellButton<Label: View, PopoverContent: View>: View {
+    @Binding var isPresented: Bool
+    let width: CGFloat
+    let alignment: Alignment
+    let horizontalPadding: CGFloat
+    let onActivate: () -> Void
+    @ViewBuilder let label: (_ isHovered: Bool) -> Label
+    @ViewBuilder let popover: () -> PopoverContent
 
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.draggable(payload, preview: preview)
-        } else {
-            content
+    @Environment(\.zoomMetrics) private var metrics
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            onActivate()
+            isPresented = true
+        } label: {
+            label(isHovered)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, metrics.pt(2))
+                .background(
+                    (isHovered || isPresented) ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: metrics.pt(6))
+                )
+                .frame(width: width, alignment: alignment)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom, content: popover)
     }
 }
 
 struct StatusBadgeView: View {
     let status: TicketStatus
 
-    @Environment(ZoomController.self) private var zoomController
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
+    @Environment(\.zoomMetrics) private var metrics
 
     var body: some View {
         Text(status.name)
@@ -546,11 +519,7 @@ struct StatusBadgeView: View {
 struct StoryPointsBadgeView: View {
     let formattedPoints: String?
 
-    @Environment(ZoomController.self) private var zoomController
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
+    @Environment(\.zoomMetrics) private var metrics
 
     var body: some View {
         if let formattedPoints {

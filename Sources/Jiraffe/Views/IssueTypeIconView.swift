@@ -6,32 +6,52 @@ import SwiftUI
 private final class IssueTypeIconLoader {
     static let shared = IssueTypeIconLoader()
 
-    private var cache: [String: NSImage] = [:]
+    private static let slugRegex = try! NSRegularExpression(pattern: #"[^a-z0-9]+"#)
+
+    private var nameCache: [String: NSImage] = [:]
+    private var slugCache: [String: NSImage] = [:]
+    private var missingNames: Set<String> = []
     private var missingSlugs: Set<String> = []
 
     private init() {}
 
     func image(for issueTypeName: String) -> NSImage? {
+        if let cached = nameCache[issueTypeName] {
+            return cached
+        }
+        if missingNames.contains(issueTypeName) {
+            return nil
+        }
+
         let slug = Self.slug(for: issueTypeName)
-        if let cached = cache[slug] {
+        if let cached = slugCache[slug] {
+            nameCache[issueTypeName] = cached
             return cached
         }
         if missingSlugs.contains(slug) {
+            missingNames.insert(issueTypeName)
             return nil
         }
 
         if let url = Self.findIconURL(slug: slug), let img = NSImage(contentsOf: url) {
-            cache[slug] = img
+            slugCache[slug] = img
+            nameCache[issueTypeName] = img
             return img
         }
 
         missingSlugs.insert(slug)
+        missingNames.insert(issueTypeName)
         return nil
     }
 
     private static func slug(for name: String) -> String {
         let lowered = name.lowercased()
-        let replaced = lowered.replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
+        let range = NSRange(lowered.startIndex..<lowered.endIndex, in: lowered)
+        let replaced = Self.slugRegex.stringByReplacingMatches(
+            in: lowered,
+            range: range,
+            withTemplate: "_"
+        )
         return replaced.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
     }
 
@@ -71,12 +91,8 @@ struct IssueTypeIconView: View {
     var size: CGFloat = 14
     var showsHoverTooltip: Bool = false
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     var body: some View {
         iconGraphic

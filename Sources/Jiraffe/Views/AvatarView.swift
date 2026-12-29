@@ -6,6 +6,7 @@ import SwiftUI
 final class AvatarImageCache {
     static let shared = AvatarImageCache()
     private let cache = NSCache<NSURL, NSImage>()
+    private var inFlightTasks: [URL: Task<NSImage?, Never>] = [:]
 
     private init() {
         cache.countLimit = 200
@@ -15,8 +16,36 @@ final class AvatarImageCache {
         cache.object(forKey: url as NSURL)
     }
 
-    func setImage(_ image: NSImage, for url: URL) {
-        cache.setObject(image, forKey: url as NSURL)
+    func loadImage(for url: URL) async -> NSImage? {
+        if let cached = cache.object(forKey: url as NSURL) {
+            return cached
+        }
+        if let existingTask = inFlightTasks[url] {
+            return await existingTask.value
+        }
+
+        // Fetch and decode NSImage off the main thread, deduplicating concurrent requests for the same URL.
+        let task = Task.detached(priority: .utility) { () -> NSImage? in
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      let image = NSImage(data: data)
+                else {
+                    return nil
+                }
+                return image
+            } catch {
+                return nil
+            }
+        }
+        inFlightTasks[url] = task
+        let image = await task.value
+        inFlightTasks.removeValue(forKey: url)
+        if let image {
+            cache.setObject(image, forKey: url as NSURL)
+        }
+        return image
     }
 }
 
@@ -76,17 +105,8 @@ struct AvatarView: View {
             loadedImage = cached
             return
         }
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let image = NSImage(data: data)
-            else {
-                return
-            }
-            AvatarImageCache.shared.setImage(image, for: url)
-            loadedImage = image
-        } catch {
-            // Fall back silently to initials circle.
+        if let fetched = await AvatarImageCache.shared.loadImage(for: url) {
+            loadedImage = fetched
         }
     }
 }

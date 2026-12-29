@@ -11,14 +11,11 @@ struct BacklogView: View {
     let onOpenTicket: (Ticket) -> Void
 
     @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isSearchPresented = false
-    @State private var hasMounted = false
+    @State private var searchInput = ""
     @State private var draggedTicketKey: String?
     @State private var pendingTransitionPrompt: PendingTransitionPrompt?
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     var body: some View {
         ZStack {
@@ -30,13 +27,30 @@ struct BacklogView: View {
         .navigationTitle(viewModel.boardTitle)
         .navigationSubtitle(viewModel.boardSubtitle)
         .searchable(
-            text: $viewModel.searchText,
+            text: $searchInput,
             isPresented: $isSearchPresented,
             placement: .toolbar,
             prompt: "Filter by key, summary, status, or assignee (⌘F)"
         )
         .onAppear {
-            hasMounted = true
+            if searchInput != viewModel.searchText {
+                searchInput = viewModel.searchText
+            }
+        }
+        .onChange(of: viewModel.searchText) { _, newValue in
+            if searchInput != newValue {
+                searchInput = newValue
+            }
+        }
+        .task(id: searchInput) {
+            let trimmed = searchInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                viewModel.searchText = ""
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            viewModel.searchText = searchInput
         }
         .sheet(item: $pendingTransitionPrompt) { prompt in
             TransitionScreenSheet(
@@ -65,7 +79,6 @@ struct BacklogView: View {
             )
         }
         .onChange(of: focusSearchTrigger) { _, _ in
-            guard hasMounted else { return }
             focusToolbarSearchField()
         }
         .toolbar {
@@ -193,7 +206,8 @@ struct BacklogView: View {
                 AssigneeFilterBar(viewModel: viewModel)
                     .zIndex(10)
 
-                if viewModel.filteredSections.isEmpty {
+                let sections = viewModel.filteredSections
+                if sections.isEmpty {
                     if viewModel.isSearching {
                         ContentUnavailableView.search(text: viewModel.searchText)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -219,17 +233,19 @@ struct BacklogView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
+                    let destinations = viewModel.sectionDestinations
+                    let callbacks = rowEditCallbacks
                     ScrollView {
                         LazyVStack(spacing: metrics.pt(12)) {
-                            ForEach(viewModel.filteredSections) { section in
+                            ForEach(sections) { section in
                                 SprintSectionView(
                                     section: section,
-                                    allSections: viewModel.snapshot?.sections ?? [],
+                                    destinations: destinations,
                                     isExpanded: viewModel.isSectionExpanded(section),
                                     selectedTicketID: viewModel.selectedTicketID,
                                     updatingTicketKeys: viewModel.updatingTicketKeys,
                                     draggedTicketKey: $draggedTicketKey,
-                                    editCallbacks: rowEditCallbacks,
+                                    editCallbacks: callbacks,
                                     onToggle: { viewModel.toggleSection(section.id) },
                                     browseURLProvider: { ticket in
                                         viewModel.browseURL(for: ticket)

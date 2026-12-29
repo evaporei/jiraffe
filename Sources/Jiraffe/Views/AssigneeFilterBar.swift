@@ -13,74 +13,92 @@ private struct HoveredAssigneeTooltip: Equatable {
 struct AssigneeFilterBar: View {
     @Bindable var viewModel: BacklogViewModel
 
-    @Environment(ZoomController.self) private var zoomController
-    @State private var hoveredTooltip: HoveredAssigneeTooltip?
-    @State private var barWidth: CGFloat = 0
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
-
-    private var assignees: [AssigneeFilterOption] {
-        viewModel.availableAssignees
-    }
-
-    private var statuses: [StatusFilterOption] {
-        viewModel.availableStatuses
-    }
-
-    private var unassignedCount: Int {
-        viewModel.unassignedTicketCount
-    }
-
-    private var hasAnyFilterRows: Bool {
-        !assignees.isEmpty || unassignedCount > 0 || !statuses.isEmpty
-    }
+    @Environment(\.zoomMetrics) private var metrics
 
     var body: some View {
-        if hasAnyFilterRows {
+        let assignees = viewModel.availableAssignees
+        let statuses = viewModel.availableStatuses
+        let unassignedCount = viewModel.unassignedTicketCount
+        let hasAssigneeRow = !assignees.isEmpty || unassignedCount > 0
+
+        if hasAssigneeRow || !statuses.isEmpty {
             VStack(alignment: .leading, spacing: metrics.pt(6)) {
-                if !assignees.isEmpty || unassignedCount > 0 {
-                    assigneeRow
+                if hasAssigneeRow {
+                    AssigneeFilterRowWithTooltip(
+                        viewModel: viewModel,
+                        assignees: assignees,
+                        unassignedCount: unassignedCount
+                    )
+                    .zIndex(2)
                 }
 
                 if !statuses.isEmpty {
-                    statusRow
+                    statusRow(statuses: statuses)
+                        .zIndex(1)
                 }
             }
             .padding(.horizontal, metrics.pt(16))
             .padding(.vertical, metrics.pt(7))
-            .background(
-                GeometryReader { geo in
-                    Color(nsColor: .controlBackgroundColor).opacity(0.65)
-                        .onAppear { barWidth = geo.size.width }
-                        .onChange(of: geo.size.width) { _, newWidth in
-                            barWidth = newWidth
-                        }
-                }
-            )
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
             .overlay(alignment: .bottom) {
                 Divider()
             }
-            .coordinateSpace(name: "assigneeFilterBar")
-            .overlay(alignment: .topLeading) {
-                if let tooltip = hoveredTooltip {
-                    FloatingAssigneeTooltipView(
-                        name: tooltip.name,
-                        issueCount: tooltip.issueCount,
-                        anchorX: tooltip.midX,
-                        anchorBottomY: tooltip.bottomY,
-                        containerWidth: barWidth
-                    )
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                }
-            }
-            .animation(.easeOut(duration: 0.1), value: hoveredTooltip?.id)
         }
     }
 
-    private var assigneeRow: some View {
+    private func statusRow(statuses: [StatusFilterOption]) -> some View {
+        HStack(spacing: metrics.pt(10)) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: metrics.pt(6)) {
+                    ForEach(statuses) { option in
+                        StatusFilterPillButton(
+                            option: option,
+                            isSelected: viewModel.isStatusSelected(option.id),
+                            isExcluded: viewModel.isStatusExcluded(option.id),
+                            isDimmed: viewModel.hasIncludedStatusFilter && !viewModel.isStatusSelected(option.id),
+                            onClick: {
+                                if NSEvent.modifierFlags.contains(.option) {
+                                    viewModel.toggleExcludeStatusFilter(option.id)
+                                } else {
+                                    viewModel.toggleStatusFilter(option.id)
+                                }
+                            },
+                            onToggleExclude: {
+                                viewModel.toggleExcludeStatusFilter(option.id)
+                            }
+                        )
+                    }
+                }
+                .padding(.vertical, metrics.pt(1))
+                .padding(.horizontal, metrics.pt(2))
+            }
+
+            if viewModel.isFilteringByStatus && viewModel.isFilteringByAssignee {
+                Button("Clear Status") {
+                    viewModel.clearStatusFilter()
+                }
+                .buttonStyle(.borderless)
+                .font(metrics.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
+        }
+    }
+}
+
+/// Isolates avatar hover tooltip state so hovering assignees never invalidates the status filter row.
+private struct AssigneeFilterRowWithTooltip: View {
+    @Bindable var viewModel: BacklogViewModel
+    let assignees: [AssigneeFilterOption]
+    let unassignedCount: Int
+
+    @Environment(\.zoomMetrics) private var metrics
+    @State private var hoveredTooltip: HoveredAssigneeTooltip?
+    @State private var rowWidth: CGFloat = 0
+
+    var body: some View {
+        let visibleCount = viewModel.totalVisibleTickets
+
         HStack(spacing: metrics.pt(12)) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: metrics.pt(6)) {
@@ -138,7 +156,7 @@ struct AssigneeFilterBar: View {
 
             if viewModel.isFilteringByAssignee || viewModel.isFilteringByStatus {
                 HStack(spacing: metrics.pt(8)) {
-                    Text("\(viewModel.totalVisibleTickets) \(viewModel.totalVisibleTickets == 1 ? "issue" : "issues")")
+                    Text("\(visibleCount) \(visibleCount == 1 ? "issue" : "issues")")
                         .font(metrics.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -153,45 +171,30 @@ struct AssigneeFilterBar: View {
                 }
             }
         }
-    }
-
-    private var statusRow: some View {
-        HStack(spacing: metrics.pt(10)) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: metrics.pt(6)) {
-                    ForEach(statuses) { option in
-                        StatusFilterPillButton(
-                            option: option,
-                            isSelected: viewModel.isStatusSelected(option.id),
-                            isExcluded: viewModel.isStatusExcluded(option.id),
-                            isDimmed: viewModel.hasIncludedStatusFilter && !viewModel.isStatusSelected(option.id),
-                            onClick: {
-                                if NSEvent.modifierFlags.contains(.option) {
-                                    viewModel.toggleExcludeStatusFilter(option.id)
-                                } else {
-                                    viewModel.toggleStatusFilter(option.id)
-                                }
-                            },
-                            onToggleExclude: {
-                                viewModel.toggleExcludeStatusFilter(option.id)
-                            }
-                        )
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { rowWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        rowWidth = newWidth
                     }
-                }
-                .padding(.vertical, metrics.pt(1))
-                .padding(.horizontal, metrics.pt(2))
             }
-
-            if viewModel.isFilteringByStatus && viewModel.isFilteringByAssignee {
-                Button("Clear Status") {
-                    viewModel.clearStatusFilter()
-                }
-                .buttonStyle(.borderless)
-                .font(metrics.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize()
+        )
+        .coordinateSpace(name: "assigneeFilterBar")
+        .overlay(alignment: .topLeading) {
+            if let tooltip = hoveredTooltip {
+                FloatingAssigneeTooltipView(
+                    name: tooltip.name,
+                    issueCount: tooltip.issueCount,
+                    anchorX: tooltip.midX,
+                    anchorBottomY: tooltip.bottomY,
+                    containerWidth: rowWidth
+                )
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.1), value: hoveredTooltip?.id)
     }
 
     private func updateHover(
@@ -223,12 +226,8 @@ private struct StatusFilterPillButton: View {
     let onClick: () -> Void
     let onToggleExclude: () -> Void
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     var body: some View {
         Button(action: onClick) {
@@ -342,12 +341,8 @@ private struct FloatingAssigneeTooltipView: View {
     let anchorBottomY: CGFloat
     let containerWidth: CGFloat
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var tooltipWidth: CGFloat = 0
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     private var horizontalPadding: CGFloat { 10 }
 
@@ -405,12 +400,8 @@ private struct AssigneeFaceFilterButton: View {
     let onHoverChange: (Bool, CGRect) -> Void
     let action: () -> Void
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     private var avatarSize: CGFloat {
         metrics.pt(28)

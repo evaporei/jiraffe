@@ -7,14 +7,40 @@ public final class TempoViewModel {
     private static let maxLocalActivityAgeDays = 60
     private static let viewThrottleSeconds: TimeInterval = 600 // 10 minutes
 
-    public private(set) var weekStartDate: Date
-    public private(set) var snapshot: TempoWeekSnapshot?
+    public private(set) var weekStartDate: Date {
+        didSet {
+            if weekStartDate != oldValue {
+                recomputeDisplayCaches()
+            }
+        }
+    }
+    public private(set) var snapshot: TempoWeekSnapshot? {
+        didSet {
+            recomputeDisplayCaches()
+        }
+    }
     public private(set) var isLoading = false
     public private(set) var isLoadingSuggestions = false
     public private(set) var errorMessage: String?
     public private(set) var isMissingTempoToken = false
     public private(set) var favoriteIssues: [TempoIssueSummary]
-    public var showSuggestions = true
+    public var showSuggestions = true {
+        didSet {
+            if showSuggestions != oldValue {
+                recomputePositionedEntriesCache()
+            }
+        }
+    }
+
+    // Cached derived properties (O(1) reads during TempoWeekView body & drag frames)
+    public private(set) var currentWeekKey: String = ""
+    public private(set) var weekRangeLabel: String = ""
+    public private(set) var displayDays: [TempoDayColumn] = []
+    public private(set) var totalLoggedSeconds: Int = 0
+    public private(set) var totalRequiredSeconds: Int = 0
+    public private(set) var totalSuggestedSeconds: Int = 0
+    public private(set) var hasSuggestionsInCurrentWeek: Bool = false
+    public private(set) var positionedEntriesByDay: [String: [TempoPositionedEntry]] = [:]
 
     private let credentialProvider: CredentialProvider
     private let persistenceStore: PersistenceStore
@@ -46,65 +72,68 @@ public final class TempoViewModel {
             self.snapshot = demoSnapshot
             self.weekCache[demoSnapshot.weekStart] = demoSnapshot
         }
-    }
-
-    public var currentWeekKey: String {
-        TempoWeekMath.dateKey(for: weekStartDate)
-    }
-
-    public var weekRangeLabel: String {
-        TempoWeekMath.weekRangeLabel(startingMonday: weekStartDate)
+        recomputeDisplayCaches()
     }
 
     public var isViewingCurrentWeek: Bool {
-        TempoWeekMath.dateKey(for: weekStartDate) == TempoWeekMath.dateKey(for: TempoWeekMath.monday(containing: Date()))
+        currentWeekKey == TempoWeekMath.dateKey(for: TempoWeekMath.monday(containing: Date()))
     }
 
-    public var displayDays: [TempoDayColumn] {
-        if let snapshot, snapshot.weekStart == currentWeekKey {
-            return snapshot.days
-        }
-        let dates = TempoWeekMath.weekDates(startingMonday: weekStartDate)
-        let weekKeys = Set(dates.map { TempoWeekMath.dateKey(for: $0) })
-        let localSuggestions = TempoSuggestionBuilder.buildSuggestions(
-            from: localActivityEvents,
-            loggedWorklogs: [],
-            weekDateKeys: weekKeys
-        )
-        return dates.map { date in
-            let key = TempoWeekMath.dateKey(for: date)
-            let req = TempoWeekMath.defaultRequiredSeconds(for: date)
-            return TempoDayColumn(
-                dateKey: key,
-                date: date,
-                requiredSeconds: req,
-                dayType: req == 0 ? "NON_WORKING_DAY" : "WORKING_DAY",
-                worklogs: [],
-                suggestions: localSuggestions[key] ?? []
+    public func positionedEntries(forDayKey dateKey: String) -> [TempoPositionedEntry] {
+        positionedEntriesByDay[dateKey] ?? []
+    }
+
+    private func recomputeDisplayCaches() {
+        let weekKey = TempoWeekMath.dateKey(for: weekStartDate)
+        currentWeekKey = weekKey
+        weekRangeLabel = TempoWeekMath.weekRangeLabel(startingMonday: weekStartDate)
+
+        let days: [TempoDayColumn]
+        if let snapshot, snapshot.weekStart == weekKey {
+            days = snapshot.days
+            totalLoggedSeconds = snapshot.totalLoggedSeconds
+            totalRequiredSeconds = snapshot.totalRequiredSeconds
+        } else {
+            let dates = TempoWeekMath.weekDates(startingMonday: weekStartDate)
+            let weekKeys = Set(dates.map { TempoWeekMath.dateKey(for: $0) })
+            let localSuggestions = TempoSuggestionBuilder.buildSuggestions(
+                from: localActivityEvents,
+                loggedWorklogs: [],
+                weekDateKeys: weekKeys
             )
+            days = dates.map { date in
+                let key = TempoWeekMath.dateKey(for: date)
+                let req = TempoWeekMath.defaultRequiredSeconds(for: date)
+                return TempoDayColumn(
+                    dateKey: key,
+                    date: date,
+                    requiredSeconds: req,
+                    dayType: req == 0 ? "NON_WORKING_DAY" : "WORKING_DAY",
+                    worklogs: [],
+                    suggestions: localSuggestions[key] ?? []
+                )
+            }
+            totalLoggedSeconds = 0
+            totalRequiredSeconds = days.reduce(0) { $0 + $1.requiredSeconds }
         }
+
+        displayDays = days
+        totalSuggestedSeconds = days.reduce(0) { $0 + $1.suggestedSeconds }
+        hasSuggestionsInCurrentWeek = days.contains { !$0.suggestions.isEmpty }
+        recomputePositionedEntriesCache()
     }
 
-    public var totalLoggedSeconds: Int {
-        if let snapshot, snapshot.weekStart == currentWeekKey {
-            return snapshot.totalLoggedSeconds
+    private func recomputePositionedEntriesCache() {
+        var layoutByDay: [String: [TempoPositionedEntry]] = [:]
+        layoutByDay.reserveCapacity(displayDays.count)
+        for day in displayDays {
+            var entries: [TempoCalendarEntry] = day.worklogs.map { .worklog($0) }
+            if showSuggestions {
+                entries.append(contentsOf: day.suggestions.map { .suggestion($0) })
+            }
+            layoutByDay[day.dateKey] = TempoWeekMath.layoutEntries(entries)
         }
-        return 0
-    }
-
-    public var totalRequiredSeconds: Int {
-        if let snapshot, snapshot.weekStart == currentWeekKey {
-            return snapshot.totalRequiredSeconds
-        }
-        return displayDays.reduce(0) { $0 + $1.requiredSeconds }
-    }
-
-    public var totalSuggestedSeconds: Int {
-        displayDays.reduce(0) { $0 + $1.suggestedSeconds }
-    }
-
-    public var hasSuggestionsInCurrentWeek: Bool {
-        displayDays.contains { !$0.suggestions.isEmpty }
+        positionedEntriesByDay = layoutByDay
     }
 
     public func isFavoriteIssue(key: String) -> Bool {
@@ -817,7 +846,10 @@ public final class TempoViewModel {
     }
 
     private func rebuildCurrentSnapshotSuggestions() {
-        guard let current = snapshot, current.weekStart == currentWeekKey else { return }
+        guard let current = snapshot, current.weekStart == currentWeekKey else {
+            recomputeDisplayCaches()
+            return
+        }
         let weekKeys = Set(current.days.map(\.dateKey))
         let allWorklogs = current.days.flatMap(\.worklogs)
         let serverEvents = serverActivityByWeek[current.weekStart] ?? []

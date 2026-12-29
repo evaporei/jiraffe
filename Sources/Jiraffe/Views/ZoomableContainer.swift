@@ -1,7 +1,7 @@
 import JiraffeCore
 import SwiftUI
 
-struct ZoomMetrics {
+struct ZoomMetrics: Equatable, Sendable {
     let scale: CGFloat
 
     init(scale: Double) {
@@ -45,6 +45,17 @@ struct ZoomMetrics {
 extension ZoomController {
     var metrics: ZoomMetrics {
         ZoomMetrics(scale: scale)
+    }
+}
+
+private struct ZoomMetricsEnvironmentKey: EnvironmentKey {
+    static let defaultValue = ZoomMetrics(scale: 1.0)
+}
+
+extension EnvironmentValues {
+    var zoomMetrics: ZoomMetrics {
+        get { self[ZoomMetricsEnvironmentKey.self] }
+        set { self[ZoomMetricsEnvironmentKey.self] = newValue }
     }
 }
 

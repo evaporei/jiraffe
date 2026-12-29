@@ -176,6 +176,7 @@ struct JiraffeApp: App {
                 ticketFindPreviousTrigger: ticketFindPreviousTrigger
             )
             .environment(zoomController)
+            .environment(\.zoomMetrics, zoomController.metrics)
             .environment(inspectorLayoutStore)
             .frame(minWidth: 920, minHeight: 520)
             .onAppear {

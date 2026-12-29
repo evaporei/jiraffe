@@ -2,8 +2,10 @@ import JiraffeCore
 import SwiftUI
 
 struct SprintSectionView: View {
+    private static let sprintDateStyle = Date.FormatStyle().month(.abbreviated).day()
+
     let section: BacklogSection
-    let allSections: [BacklogSection]
+    let destinations: [SectionDestination]
     let isExpanded: Bool
     let selectedTicketID: String?
     let updatingTicketKeys: Set<String>
@@ -15,12 +17,8 @@ struct SprintSectionView: View {
     let onOpenTicket: (Ticket) -> Void
     let onMoveTicket: (String, String) -> Void
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isSectionDropTargeted = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     private var isDraggingTicketAlreadyInSection: Bool {
         guard let draggedTicketKey else { return false }
@@ -50,12 +48,13 @@ struct SprintSectionView: View {
                 } else {
                     columnHeader
                     Divider()
+                    let lastTicketID = section.tickets.last?.id
+                    let otherDestinations = destinations.filter { $0.id != section.id }
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(section.tickets.enumerated()), id: \.element.id) { index, ticket in
+                        ForEach(section.tickets) { ticket in
                             TicketRowView(
                                 ticket: ticket,
-                                currentSectionID: section.id,
-                                moveDestinations: allSections,
+                                otherMoveDestinations: otherDestinations,
                                 isSelected: selectedTicketID == ticket.id,
                                 isUpdating: updatingTicketKeys.contains(ticket.key),
                                 browseURL: browseURLProvider(ticket),
@@ -69,7 +68,7 @@ struct SprintSectionView: View {
                                     draggedTicketKey = ticket.key
                                 }
                             )
-                            if index < section.tickets.count - 1 {
+                            if ticket.id != lastTicketID {
                                 Divider()
                                     .padding(.leading, metrics.pt(38))
                             }
@@ -232,14 +231,13 @@ struct SprintSectionView: View {
 
     private var formattedDateRange: String? {
         guard let sprint = section.sprint else { return nil }
-        let style = Date.FormatStyle().month(.abbreviated).day()
         switch (sprint.startDate, sprint.endDate) {
         case let (start?, end?):
-            return "\(start.formatted(style)) – \(end.formatted(style))"
+            return "\(start.formatted(Self.sprintDateStyle)) – \(end.formatted(Self.sprintDateStyle))"
         case let (start?, nil):
-            return "Starts \(start.formatted(style))"
+            return "Starts \(start.formatted(Self.sprintDateStyle))"
         case let (nil, end?):
-            return "Ends \(end.formatted(style))"
+            return "Ends \(end.formatted(Self.sprintDateStyle))"
         case (nil, nil):
             return nil
         }
@@ -252,11 +250,7 @@ private struct PointBucketPill: View {
     let background: Color
     let tooltip: String
 
-    @Environment(ZoomController.self) private var zoomController
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
+    @Environment(\.zoomMetrics) private var metrics
 
     var body: some View {
         Text(StoryPointsFormatter.format(value))

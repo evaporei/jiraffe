@@ -16,6 +16,7 @@ private struct QuickOpenItem: Identifiable, Equatable {
     let status: TicketStatus?
     let source: Source
     let previewTicket: Ticket?
+    let isSyntheticSummary: Bool
 }
 
 struct QuickOpenOverlay: View {
@@ -30,6 +31,8 @@ struct QuickOpenOverlay: View {
     @State private var query = ""
     @State private var selectedIndex = 0
     @State private var remoteMatches: [Ticket] = []
+    @State private var displayedItems: [QuickOpenItem] = []
+    @State private var cachedDirectTarget: JiraLinkTarget?
     @State private var isSearchingRemote = false
     @State private var remoteError: String?
 
@@ -37,21 +40,17 @@ struct QuickOpenOverlay: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var parsedDirectTarget: JiraLinkTarget? {
-        TicketKeyParser.extractLinkTarget(from: trimmedQuery)
-    }
-
-    private var parsedDirectKey: String? {
-        parsedDirectTarget?.ticketKey
-    }
-
     private var isPastedURL: Bool {
         trimmedQuery.lowercased().hasPrefix("http://") || trimmedQuery.lowercased().hasPrefix("https://")
     }
 
-    private var displayedItems: [QuickOpenItem] {
-        if trimmedQuery.isEmpty {
-            return tabStore.recentTickets.map { recent in
+    private func rebuildDisplayedItems() {
+        let trimmed = trimmedQuery
+        let directTarget = TicketKeyParser.extractLinkTarget(from: trimmed)
+        cachedDirectTarget = directTarget
+
+        if trimmed.isEmpty {
+            displayedItems = tabStore.recentTickets.map { recent in
                 QuickOpenItem(
                     id: "recent-\(recent.key)",
                     key: recent.key,
@@ -59,49 +58,41 @@ struct QuickOpenOverlay: View {
                     issueTypeName: recent.issueTypeName,
                     status: nil,
                     source: .recent,
-                    previewTicket: nil
+                    previewTicket: nil,
+                    isSyntheticSummary: false
                 )
             }
+            return
         }
 
         var items: [QuickOpenItem] = []
         var seenKeys = Set<String>()
 
-        let localMatches = boardViewModel.localBoardTicketMatches(query: trimmedQuery, limit: 8)
+        let localMatches = boardViewModel.localBoardTicketMatches(query: trimmed, limit: 8)
 
         // If the user typed/pasted an exact ticket key or Jira URL, put it at the very top immediately.
-        if let directKey = parsedDirectKey {
-            if let localExact = localMatches.first(where: { $0.key.caseInsensitiveCompare(directKey) == .orderedSame }) {
-                seenKeys.insert(localExact.key.uppercased())
+        if let directKey = directTarget?.ticketKey {
+            if let exact = localMatches.first(where: { $0.key.caseInsensitiveCompare(directKey) == .orderedSame })
+                ?? remoteMatches.first(where: { $0.key.caseInsensitiveCompare(directKey) == .orderedSame })
+            {
+                seenKeys.insert(exact.key.uppercased())
                 items.append(
                     QuickOpenItem(
-                        id: "direct-\(localExact.key)",
-                        key: localExact.key,
-                        summary: localExact.summary,
-                        issueTypeName: localExact.issueTypeName,
-                        status: localExact.status,
+                        id: "direct-\(exact.key)",
+                        key: exact.key,
+                        summary: exact.summary,
+                        issueTypeName: exact.issueTypeName,
+                        status: exact.status,
                         source: .directKey,
-                        previewTicket: localExact
-                    )
-                )
-            } else if let remoteExact = remoteMatches.first(where: { $0.key.caseInsensitiveCompare(directKey) == .orderedSame }) {
-                seenKeys.insert(remoteExact.key.uppercased())
-                items.append(
-                    QuickOpenItem(
-                        id: "direct-\(remoteExact.key)",
-                        key: remoteExact.key,
-                        summary: remoteExact.summary,
-                        issueTypeName: remoteExact.issueTypeName,
-                        status: remoteExact.status,
-                        source: .directKey,
-                        previewTicket: remoteExact
+                        previewTicket: exact,
+                        isSyntheticSummary: false
                     )
                 )
             } else {
                 let recentExact = tabStore.recentTickets.first(where: { $0.key.caseInsensitiveCompare(directKey) == .orderedSame })
                 seenKeys.insert(directKey)
                 let fallbackSummary: String
-                if parsedDirectTarget?.commentID != nil {
+                if directTarget?.commentID != nil {
                     fallbackSummary = "Jump to comment from Jira URL"
                 } else if isPastedURL {
                     fallbackSummary = "Extracted from Jira URL"
@@ -116,7 +107,8 @@ struct QuickOpenOverlay: View {
                         issueTypeName: recentExact?.issueTypeName ?? "Task",
                         status: nil,
                         source: .directKey,
-                        previewTicket: nil
+                        previewTicket: nil,
+                        isSyntheticSummary: recentExact?.summary == nil
                     )
                 )
             }
@@ -132,7 +124,8 @@ struct QuickOpenOverlay: View {
                     issueTypeName: ticket.issueTypeName,
                     status: ticket.status,
                     source: .board,
-                    previewTicket: ticket
+                    previewTicket: ticket,
+                    isSyntheticSummary: false
                 )
             )
         }
@@ -147,12 +140,13 @@ struct QuickOpenOverlay: View {
                     issueTypeName: ticket.issueTypeName,
                     status: ticket.status,
                     source: .remote,
-                    previewTicket: ticket
+                    previewTicket: ticket,
+                    isSyntheticSummary: false
                 )
             )
         }
 
-        return items
+        displayedItems = items
     }
 
     var body: some View {
@@ -237,10 +231,18 @@ struct QuickOpenOverlay: View {
                 query = initialQuery
             }
             selectedIndex = 0
+            rebuildDisplayedItems()
             isInputFocused = true
         }
         .onChange(of: trimmedQuery) { _, _ in
             selectedIndex = 0
+            rebuildDisplayedItems()
+        }
+        .onChange(of: remoteMatches) { _, _ in
+            rebuildDisplayedItems()
+        }
+        .onChange(of: tabStore.recentTickets) { _, _ in
+            rebuildDisplayedItems()
         }
         .onKeyPress(.upArrow) {
             guard !displayedItems.isEmpty else { return .ignored }
@@ -312,9 +314,12 @@ struct QuickOpenOverlay: View {
 
                 ScrollViewReader { proxy in
                     ScrollView {
+                        let activeID = items.indices.contains(clampedIndex(for: items))
+                            ? items[clampedIndex(for: items)].id
+                            : nil
                         LazyVStack(spacing: 2) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                quickOpenRow(item: item, isSelected: index == clampedIndex(for: items))
+                            ForEach(items) { item in
+                                quickOpenRow(item: item, isSelected: item.id == activeID)
                                     .id(item.id)
                                     .onTapGesture {
                                         openItem(item)
@@ -388,26 +393,19 @@ struct QuickOpenOverlay: View {
         let items = displayedItems
         if !items.isEmpty {
             openItem(items[clampedIndex(for: items)])
-        } else if let target = parsedDirectTarget {
+        } else if let target = cachedDirectTarget {
             dismissOverlay()
             onOpenByKey(target.ticketKey, nil, "Task", target.commentID)
         }
     }
 
     private func openItem(_ item: QuickOpenItem) {
-        let commentID = item.source == .directKey ? parsedDirectTarget?.commentID : nil
+        let commentID = item.source == .directKey ? cachedDirectTarget?.commentID : nil
         dismissOverlay()
         if let preview = item.previewTicket {
             onOpenTicket(preview, commentID)
         } else {
-            let syntheticSummaries: Set<String> = [
-                "Open ticket in new tab",
-                "Extracted from Jira URL",
-                "Jump to comment from Jira URL"
-            ]
-            let summary = item.source == .directKey && item.summary.map(syntheticSummaries.contains) == true
-                ? nil
-                : item.summary
+            let summary = item.isSyntheticSummary ? nil : item.summary
             onOpenByKey(item.key, summary, item.issueTypeName, commentID)
         }
     }
@@ -426,7 +424,7 @@ struct QuickOpenOverlay: View {
         }
 
         // If user pasted/typed an exact key already present on the board, skip remote search.
-        if let directKey = parsedDirectKey,
+        if let directKey = cachedDirectTarget?.ticketKey,
            boardViewModel.localBoardTicketMatches(query: directKey, limit: 1).contains(where: {
                $0.key.caseInsensitiveCompare(directKey) == .orderedSame
            })
@@ -437,13 +435,14 @@ struct QuickOpenOverlay: View {
             return
         }
 
-        isSearchingRemote = true
         remoteError = nil
         do {
             try await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return }
+            isSearchingRemote = true
             remoteMatches = try await boardViewModel.searchRemoteIssues(query: q, maxResults: 10)
         } catch is CancellationError {
+            isSearchingRemote = false
             return
         } catch {
             remoteError = error.localizedDescription

@@ -7,7 +7,7 @@ struct SettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    private let provider = CredentialProvider()
+    @State private var dotEnvPathDisplay: String = ".env"
     @State private var baseURLString: String = ""
     @State private var email: String = ""
     @State private var boardIdText: String = ""
@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var tempoTokenInput: String = ""
     @State private var clearTempoKeychainToken: Bool = false
     @State private var hasStoredTempoKeychainToken: Bool = false
+    @State private var isSaving: Bool = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -31,7 +32,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     LabeledContent("Local .env") {
-                        Text(provider.activeDotEnvPathDisplay)
+                        Text(dotEnvPathDisplay)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -45,31 +46,25 @@ struct SettingsView: View {
                     TextField("Board ID", text: $boardIdText)
                 }
 
-                Section("API Key Override (Optional)") {
-                    SecureField(
-                        hasStoredKeychainToken
-                            ? "Stored in Keychain (enter new key to replace)"
-                            : "Leave blank to use local .env",
-                        text: $apiTokenInput
-                    )
-                    if hasStoredKeychainToken {
-                        Toggle("Remove Keychain override and fall back to local .env", isOn: $clearKeychainToken)
-                            .font(.callout)
-                    }
-                }
+                keychainTokenSection(
+                    title: "API Key Override (Optional)",
+                    hasStored: hasStoredKeychainToken,
+                    storedPlaceholder: "Stored in Keychain (enter new key to replace)",
+                    emptyPlaceholder: "Leave blank to use local .env",
+                    clearLabel: "Remove Keychain override and fall back to local .env",
+                    input: $apiTokenInput,
+                    clearFlag: $clearKeychainToken
+                )
 
-                Section("Tempo API Token (Optional)") {
-                    SecureField(
-                        hasStoredTempoKeychainToken
-                            ? "Stored in Keychain (enter new token to replace)"
-                            : "Leave blank to use TEMPO_API_TOKEN from .env",
-                        text: $tempoTokenInput
-                    )
-                    if hasStoredTempoKeychainToken {
-                        Toggle("Remove Tempo Keychain override", isOn: $clearTempoKeychainToken)
-                            .font(.callout)
-                    }
-                }
+                keychainTokenSection(
+                    title: "Tempo API Token (Optional)",
+                    hasStored: hasStoredTempoKeychainToken,
+                    storedPlaceholder: "Stored in Keychain (enter new token to replace)",
+                    emptyPlaceholder: "Leave blank to use TEMPO_API_TOKEN from .env",
+                    clearLabel: "Remove Tempo Keychain override",
+                    input: $tempoTokenInput,
+                    clearFlag: $clearTempoKeychainToken
+                )
             }
             .formStyle(.grouped)
 
@@ -83,37 +78,67 @@ struct SettingsView: View {
                 Button("Reset Defaults") {
                     resetToDefaults()
                 }
+                .disabled(isSaving)
+
                 Spacer()
+
                 Button("Cancel") {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                .disabled(isSaving)
 
                 Button("Save & Reload") {
                     save()
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .disabled(isSaving)
             }
         }
         .padding(20)
         .frame(width: 520)
-        .onAppear {
-            loadCurrentValues()
+        .task {
+            await loadCurrentValuesAsync()
         }
     }
 
-    private func loadCurrentValues() {
-        let settings = provider.loadSettings()
-        baseURLString = settings.baseURLString
-        email = settings.email
-        boardIdText = String(settings.boardId)
-        hasStoredKeychainToken = provider.hasKeychainToken()
+    @ViewBuilder
+    private func keychainTokenSection(
+        title: String,
+        hasStored: Bool,
+        storedPlaceholder: String,
+        emptyPlaceholder: String,
+        clearLabel: String,
+        input: Binding<String>,
+        clearFlag: Binding<Bool>
+    ) -> some View {
+        Section(title) {
+            SecureField(hasStored ? storedPlaceholder : emptyPlaceholder, text: input)
+            if hasStored {
+                Toggle(clearLabel, isOn: clearFlag)
+                    .font(.callout)
+            }
+        }
+    }
+
+    private func loadCurrentValuesAsync() async {
+        let snapshot = await CredentialProvider().loadSettingsSnapshotAsync()
+        dotEnvPathDisplay = snapshot.dotEnvPathDisplay
+        baseURLString = snapshot.settings.baseURLString
+        email = snapshot.settings.email
+        boardIdText = String(snapshot.settings.boardId)
+        hasStoredKeychainToken = snapshot.hasKeychainToken
         clearKeychainToken = false
         apiTokenInput = ""
-        hasStoredTempoKeychainToken = provider.hasTempoKeychainToken()
+        hasStoredTempoKeychainToken = snapshot.hasTempoKeychainToken
         clearTempoKeychainToken = false
         tempoTokenInput = ""
+    }
+
+    private static func resolveTokenOverride(input: String, clear: Bool) -> String? {
+        if clear { return "" }
+        return input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : input
     }
 
     private func save() {
@@ -128,45 +153,39 @@ struct SettingsView: View {
             return
         }
 
-        let tokenOverride: String?
-        if clearKeychainToken {
-            tokenOverride = ""
-        } else if !apiTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            tokenOverride = apiTokenInput
-        } else {
-            tokenOverride = nil
-        }
+        let tokenOverride = Self.resolveTokenOverride(input: apiTokenInput, clear: clearKeychainToken)
+        let tempoTokenOverride = Self.resolveTokenOverride(input: tempoTokenInput, clear: clearTempoKeychainToken)
+        let settings = StoredSettings(baseURLString: trimmedURL, email: email, boardId: boardId)
 
-        let tempoTokenOverride: String?
-        if clearTempoKeychainToken {
-            tempoTokenOverride = ""
-        } else if !tempoTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            tempoTokenOverride = tempoTokenInput
-        } else {
-            tempoTokenOverride = nil
-        }
-
-        do {
-            try provider.saveSettings(
-                StoredSettings(baseURLString: trimmedURL, email: email, boardId: boardId),
-                apiTokenOverride: tokenOverride,
-                tempoTokenOverride: tempoTokenOverride
-            )
-            onSaved()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                try await CredentialProvider().saveSettingsAsync(
+                    settings,
+                    apiTokenOverride: tokenOverride,
+                    tempoTokenOverride: tempoTokenOverride
+                )
+                onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     private func resetToDefaults() {
-        do {
-            try provider.clearOverrides()
-            loadCurrentValues()
-            onSaved()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                try await CredentialProvider().clearOverridesAsync()
+                await loadCurrentValuesAsync()
+                onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

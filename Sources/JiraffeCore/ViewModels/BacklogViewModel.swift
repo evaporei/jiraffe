@@ -25,26 +25,74 @@ public struct StatusFilterOption: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct SectionDestination: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+
+    public init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
 @MainActor
 @Observable
 public final class BacklogViewModel {
     public static let unassignedFilterID = "__unassigned__"
 
-    public private(set) var snapshot: BoardSnapshot?
+    public private(set) var snapshot: BoardSnapshot? {
+        didSet {
+            recomputeSnapshotCaches()
+            recomputeFilteredSections()
+        }
+    }
     public private(set) var activeConfig: JiraConfig?
     public private(set) var availablePriorities: [JiraPriorityOption] = JiraPriorityOption.defaultFallbacks
     public private(set) var updatingTicketKeys: Set<String> = []
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
 
-    public var searchText: String = ""
+    // Cached snapshot-derived collections (O(1) reads during SwiftUI body evaluation)
+    public private(set) var availableAssignees: [AssigneeFilterOption] = []
+    public private(set) var availableStatuses: [StatusFilterOption] = []
+    public private(set) var unassignedTicketCount: Int = 0
+    public private(set) var allTickets: [Ticket] = []
+    public private(set) var availableSprints: [Sprint] = []
+    public private(set) var sectionDestinations: [SectionDestination] = []
+    public private(set) var filteredSections: [BacklogSection] = []
+    public private(set) var totalVisibleTickets: Int = 0
+
+    @ObservationIgnored private var ticketsByID: [String: Ticket] = [:]
+
+    public var searchText: String = "" {
+        didSet {
+            guard !isHydrating, searchText != oldValue else { return }
+            recomputeFilteredSections()
+        }
+    }
     public var selectedTicketID: String?
-    public var selectedAssigneeIDs: Set<String> = []
-    public var selectedStatusNames: Set<String> = []
-    public var excludedStatusNames: Set<String> = []
+    public var selectedAssigneeIDs: Set<String> = [] {
+        didSet {
+            guard !isHydrating, selectedAssigneeIDs != oldValue else { return }
+            recomputeFilteredSections()
+        }
+    }
+    public var selectedStatusNames: Set<String> = [] {
+        didSet {
+            guard !isHydrating, selectedStatusNames != oldValue else { return }
+            recomputeFilteredSections()
+        }
+    }
+    public var excludedStatusNames: Set<String> = [] {
+        didSet {
+            guard !isHydrating, excludedStatusNames != oldValue else { return }
+            recomputeFilteredSections()
+        }
+    }
     public var hideEmptySprints: Bool = false {
         didSet {
             guard !isHydrating, hideEmptySprints != oldValue else { return }
+            recomputeFilteredSections()
             persistUIState()
         }
     }
@@ -89,6 +137,8 @@ public final class BacklogViewModel {
             self.hasInitializedExpansion = true
         }
         self.isHydrating = false
+        recomputeSnapshotCaches()
+        recomputeFilteredSections()
     }
 
     public var boardTitle: String {
@@ -131,47 +181,67 @@ public final class BacklogViewModel {
         isSearching || isFilteringByAssignee || hasIncludedStatusFilter
     }
 
-    public var availableAssignees: [AssigneeFilterOption] {
-        guard let snapshot else { return [] }
-        var counts: [String: Int] = [:]
-        var byID: [String: Assignee] = [:]
+    private func recomputeSnapshotCaches() {
+        guard let snapshot else {
+            availableAssignees = []
+            availableStatuses = []
+            unassignedTicketCount = 0
+            allTickets = []
+            availableSprints = []
+            sectionDestinations = []
+            ticketsByID = [:]
+            return
+        }
+
+        var assigneeCounts: [String: Int] = [:]
+        var assigneesByID: [String: Assignee] = [:]
+        var statusCounts: [String: Int] = [:]
+        var statusesByName: [String: TicketStatus] = [:]
+        var unassigned = 0
+        var flattened: [Ticket] = []
+        flattened.reserveCapacity(snapshot.totalIssueCount)
+        var byID: [String: Ticket] = [:]
+        byID.reserveCapacity(snapshot.totalIssueCount)
+        var sprints: [Sprint] = []
+        var destinations: [SectionDestination] = []
+        destinations.reserveCapacity(snapshot.sections.count)
 
         for section in snapshot.sections {
+            destinations.append(SectionDestination(id: section.id, title: section.title))
+            if let sprint = section.sprint {
+                sprints.append(sprint)
+            }
             for ticket in section.tickets {
-                guard let assignee = ticket.assignee else { continue }
-                let id = assignee.filterID
-                counts[id, default: 0] += 1
-                if byID[id] == nil || (byID[id]?.avatarURL == nil && assignee.avatarURL != nil) {
-                    byID[id] = assignee
+                flattened.append(ticket)
+                byID[ticket.id] = ticket
+
+                if let assignee = ticket.assignee {
+                    let id = assignee.filterID
+                    assigneeCounts[id, default: 0] += 1
+                    if assigneesByID[id] == nil || (assigneesByID[id]?.avatarURL == nil && assignee.avatarURL != nil) {
+                        assigneesByID[id] = assignee
+                    }
+                } else {
+                    unassigned += 1
+                }
+
+                let statusName = ticket.status.name
+                statusCounts[statusName, default: 0] += 1
+                if statusesByName[statusName] == nil {
+                    statusesByName[statusName] = ticket.status
                 }
             }
         }
 
-        return byID.compactMap { id, assignee in
-            AssigneeFilterOption(id: id, assignee: assignee, issueCount: counts[id] ?? 0)
+        availableAssignees = assigneesByID.map { id, assignee in
+            AssigneeFilterOption(id: id, assignee: assignee, issueCount: assigneeCounts[id] ?? 0)
         }
         .sorted {
             $0.assignee.displayName.localizedCaseInsensitiveCompare($1.assignee.displayName) == .orderedAscending
         }
-    }
 
-    public var availableStatuses: [StatusFilterOption] {
-        guard let snapshot else { return [] }
-        var counts: [String: Int] = [:]
-        var byName: [String: TicketStatus] = [:]
-
-        for section in snapshot.sections {
-            for ticket in section.tickets {
-                let name = ticket.status.name
-                counts[name, default: 0] += 1
-                if byName[name] == nil {
-                    byName[name] = ticket.status
-                }
-            }
-        }
-
-        return byName.map { name, status in
-            StatusFilterOption(id: name, status: status, issueCount: counts[name] ?? 0)
+        availableStatuses = statusesByName.map { name, status in
+            StatusFilterOption(id: name, status: status, issueCount: statusCounts[name] ?? 0)
         }
         .sorted { lhs, rhs in
             let lKey = Self.statusSortKey(lhs.status)
@@ -181,32 +251,39 @@ public final class BacklogViewModel {
             }
             return lhs.status.name.localizedCaseInsensitiveCompare(rhs.status.name) == .orderedAscending
         }
+
+        unassignedTicketCount = unassigned
+        allTickets = flattened
+        availableSprints = sprints
+        sectionDestinations = destinations
+        ticketsByID = byID
     }
 
-    public var unassignedTicketCount: Int {
-        guard let snapshot else { return 0 }
-        return snapshot.sections.reduce(0) { sum, section in
-            sum + section.tickets.filter { $0.assignee == nil }.count
+    private func recomputeFilteredSections() {
+        guard let snapshot else {
+            filteredSections = []
+            totalVisibleTickets = 0
+            return
         }
-    }
 
-    public var filteredSections: [BacklogSection] {
-        guard let snapshot else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeAssignees = selectedAssigneeIDs
         let activeStatuses = selectedStatusNames
         let excludedStatuses = excludedStatusNames
+        let autoExpand = !query.isEmpty || !activeAssignees.isEmpty || !activeStatuses.isEmpty
 
         let hasAnyTicketFilter = !query.isEmpty
             || !activeAssignees.isEmpty
             || !activeStatuses.isEmpty
             || !excludedStatuses.isEmpty
 
-        return snapshot.sections.compactMap { section in
+        var visibleCount = 0
+        let computed: [BacklogSection] = snapshot.sections.compactMap { section in
             if !hasAnyTicketFilter {
                 if hideEmptySprints && !section.isBacklog && section.tickets.isEmpty {
                     return nil
                 }
+                visibleCount += section.tickets.count
                 return section
             }
 
@@ -230,10 +307,9 @@ public final class BacklogViewModel {
             }
 
             if matchingTickets.isEmpty {
-                if shouldAutoExpandSections || (hideEmptySprints && !section.isBacklog) {
+                if autoExpand || (hideEmptySprints && !section.isBacklog) {
                     return nil
                 }
-                // Keep empty non-hidden sections visible if only exclusion filters (like Hide Done) are active.
                 if section.tickets.isEmpty && hideEmptySprints && !section.isBacklog {
                     return nil
                 }
@@ -243,16 +319,16 @@ public final class BacklogViewModel {
                     boardId: snapshot.board.id
                 )
             }
+            visibleCount += matchingTickets.count
             return BacklogSection(
                 kind: section.kind,
                 tickets: matchingTickets,
                 boardId: snapshot.board.id
             )
         }
-    }
 
-    public var totalVisibleTickets: Int {
-        filteredSections.reduce(0) { $0 + $1.tickets.count }
+        filteredSections = computed
+        totalVisibleTickets = visibleCount
     }
 
     public func isSectionExpanded(_ section: BacklogSection) -> Bool {
@@ -352,12 +428,7 @@ public final class BacklogViewModel {
 
     public var selectedTicket: Ticket? {
         guard let selectedTicketID else { return nil }
-        for section in snapshot?.sections ?? [] {
-            if let match = section.tickets.first(where: { $0.id == selectedTicketID }) {
-                return match
-            }
-        }
-        return nil
+        return ticketsByID[selectedTicketID]
     }
 
     public func toggleSection(_ sectionID: String) {
@@ -616,11 +687,6 @@ public final class BacklogViewModel {
                 try await client.updateIssueAssignee(key: ticketKey, accountId: assignee?.accountId)
             }
         )
-    }
-
-    public var availableSprints: [Sprint] {
-        guard let snapshot else { return [] }
-        return snapshot.sections.compactMap(\.sprint)
     }
 
     /// Syncs edits made inside an open ticket detail tab back into the cached board snapshot immediately.

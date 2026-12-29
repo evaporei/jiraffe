@@ -11,12 +11,12 @@ public final class ZoomController {
     private static let defaultsKey = "jiraffe.ui.zoomScale"
 
     public private(set) var scale: Double
-    private let defaultsSuiteName: String?
+    private let defaults: UserDefaults
 
     public init(defaultsSuiteName: String? = nil) {
-        self.defaultsSuiteName = defaultsSuiteName
-        let defaults = Self.resolveDefaults(suiteName: defaultsSuiteName)
-        let stored = defaults.double(forKey: Self.defaultsKey)
+        let resolvedDefaults = Self.resolveDefaults(suiteName: defaultsSuiteName)
+        self.defaults = resolvedDefaults
+        let stored = resolvedDefaults.double(forKey: Self.defaultsKey)
         if stored >= Self.minScale && stored <= Self.maxScale {
             self.scale = Self.normalize(stored)
         } else {
@@ -61,7 +61,7 @@ public final class ZoomController {
         let normalized = Self.normalize(clamped)
         guard normalized != scale else { return }
         scale = normalized
-        Self.resolveDefaults(suiteName: defaultsSuiteName).set(normalized, forKey: Self.defaultsKey)
+        defaults.set(normalized, forKey: Self.defaultsKey)
     }
 
     private static func normalize(_ value: Double) -> Double {

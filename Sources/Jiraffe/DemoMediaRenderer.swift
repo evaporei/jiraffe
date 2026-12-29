@@ -501,6 +501,7 @@ private struct DemoCaptureWrapper: View {
             demoFindQuery: demoFindQuery
         )
         .environment(zoomController)
+        .environment(\.zoomMetrics, zoomController.metrics)
         .environment(inspectorLayoutStore)
     }
 }

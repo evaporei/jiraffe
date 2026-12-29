@@ -28,50 +28,54 @@ struct WorkspaceView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay {
-            if showQuickOpen {
-                QuickOpenOverlay(
-                    isPresented: $showQuickOpen,
-                    tabStore: tabStore,
-                    boardViewModel: viewModel,
-                    onOpenTicket: { ticket, commentID in
-                        openTicket(ticket, commentID: commentID)
-                    },
-                    onOpenByKey: { key, summary, issueType, commentID in
-                        tabStore.openTicket(
-                            key: key,
-                            summary: summary,
-                            issueTypeName: issueType,
-                            commentID: commentID
-                        )
-                    },
-                    initialQuery: demoQuickOpenQuery
-                )
-                .transition(.opacity)
+            Group {
+                if showQuickOpen {
+                    QuickOpenOverlay(
+                        isPresented: $showQuickOpen,
+                        tabStore: tabStore,
+                        boardViewModel: viewModel,
+                        onOpenTicket: { ticket, commentID in
+                            openTicket(ticket, commentID: commentID)
+                        },
+                        onOpenByKey: { key, summary, issueType, commentID in
+                            tabStore.openTicket(
+                                key: key,
+                                summary: summary,
+                                issueTypeName: issueType,
+                                commentID: commentID
+                            )
+                        },
+                        initialQuery: demoQuickOpenQuery
+                    )
+                    .transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: 0.12), value: showQuickOpen)
         }
         .overlay(alignment: .bottom) {
-            if let toastMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text(toastMessage)
-                        .font(.callout.weight(.medium))
+            Group {
+                if let toastMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(toastMessage)
+                            .font(.callout.weight(.medium))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 4)
+                    .padding(.bottom, 22)
+                    .allowsHitTesting(false)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 4)
-                .padding(.bottom, 22)
-                .allowsHitTesting(false)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            .animation(.easeInOut(duration: 0.18), value: toastMessage)
         }
-        .animation(.easeOut(duration: 0.12), value: showQuickOpen)
-        .animation(.easeInOut(duration: 0.18), value: toastMessage)
         .sheet(isPresented: $showSettingsSheet) {
             SettingsView(
                 activeConfig: viewModel.activeConfig,
@@ -79,14 +83,13 @@ struct WorkspaceView: View {
                     ticketDetailStore.invalidateCredentialsCache()
                     Task {
                         await viewModel.reloadCredentialsAfterSettingsChange()
-                        let knownTickets = viewModel.snapshot?.sections.flatMap(\.tickets) ?? []
-                        await tempoViewModel.reloadAfterSettingsChange(knownTickets: knownTickets)
+                        await tempoViewModel.reloadAfterSettingsChange(knownTickets: viewModel.allTickets)
                     }
                 }
             )
         }
-        .onChange(of: viewModel.snapshot) { _, newSnapshot in
-            if let board = newSnapshot?.board {
+        .onChange(of: viewModel.snapshot?.board) { _, newBoard in
+            if let board = newBoard {
                 tabStore.syncPrimaryBoardTab(board: board)
             }
         }
@@ -95,20 +98,24 @@ struct WorkspaceView: View {
                   let tab = tabStore.tabs.first(where: { $0.id == newTabID }),
                   case .ticket(let key) = tab.kind
             else { return }
-            let cached = ticketDetailStore.entry(for: key)
-            let issueId = (cached.detail?.id ?? cached.preview?.id).flatMap(Int.init)
+            let cached = ticketDetailStore.existingEntry(for: key)
+            let issueId = (cached?.detail?.id ?? cached?.preview?.id).flatMap(Int.init)
             tempoViewModel.recordTicketActivity(
                 key: key,
                 issueId: issueId,
-                summary: cached.detail?.summary ?? cached.preview?.summary ?? tab.subtitle,
-                issueTypeName: cached.detail?.issueTypeName ?? cached.preview?.issueTypeName ?? tab.issueTypeName ?? "Task",
+                summary: cached?.detail?.summary ?? cached?.preview?.summary ?? tab.subtitle,
+                issueTypeName: cached?.detail?.issueTypeName ?? cached?.preview?.issueTypeName ?? tab.issueTypeName ?? "Task",
                 kind: .viewed
             )
         }
     }
 
     private var sidebar: some View {
-        List(selection: $tabStore.selectedTabID) {
+        let ticketTabs = tabStore.ticketTabs
+        let ticketTabCount = ticketTabs.count
+        let boardCountText = viewModel.snapshot.map { "\($0.totalIssueCount)" }
+
+        return List(selection: $tabStore.selectedTabID) {
             Section("Tempo") {
                 ForEach(tabStore.tempoTabs) { tab in
                     SidebarTabRowView(
@@ -126,7 +133,7 @@ struct WorkspaceView: View {
                     SidebarTabRowView(
                         tab: tab,
                         isSelected: tabStore.selectedTabID == tab.id,
-                        badgeText: viewModel.snapshot.map { "\($0.totalIssueCount)" },
+                        badgeText: boardCountText,
                         onClose: nil
                     )
                     .tag(tab.id)
@@ -134,7 +141,7 @@ struct WorkspaceView: View {
             }
 
             Section {
-                ForEach(tabStore.ticketTabs) { tab in
+                ForEach(Array(ticketTabs.enumerated()), id: \.element.id) { index, tab in
                     SidebarTabRowView(
                         tab: tab,
                         isSelected: tabStore.selectedTabID == tab.id,
@@ -145,16 +152,16 @@ struct WorkspaceView: View {
                     )
                     .tag(tab.id)
                     .contextMenu {
-                        if tabStore.ticketTabs.count > 1 {
+                        if ticketTabCount > 1 {
                             Button("Move Up") {
                                 tabStore.moveTicketTabUp(tab.id)
                             }
-                            .disabled(!tabStore.canMoveTicketTabUp(tab.id))
+                            .disabled(index == 0)
 
                             Button("Move Down") {
                                 tabStore.moveTicketTabDown(tab.id)
                             }
-                            .disabled(!tabStore.canMoveTicketTabDown(tab.id))
+                            .disabled(index >= ticketTabCount - 1)
 
                             Divider()
                         }
@@ -202,7 +209,7 @@ struct WorkspaceView: View {
         case .tempo:
             TempoWeekView(
                 viewModel: tempoViewModel,
-                knownTickets: viewModel.snapshot?.sections.flatMap(\.tickets) ?? [],
+                knownTickets: viewModel.allTickets,
                 baseURL: viewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL,
                 showSettingsSheet: $showSettingsSheet,
                 onOpenTicket: { issue in
@@ -310,12 +317,8 @@ private struct SidebarTabRowView: View {
     let badgeText: String?
     let onClose: (() -> Void)?
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     var body: some View {
         HStack(spacing: metrics.pt(8)) {

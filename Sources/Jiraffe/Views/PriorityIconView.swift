@@ -8,12 +8,8 @@ struct PriorityIconView: View {
     let priorityName: String?
     var showsHoverTooltip: Bool = true
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     private var iconSize: CGFloat {
         metrics.pt(14)
