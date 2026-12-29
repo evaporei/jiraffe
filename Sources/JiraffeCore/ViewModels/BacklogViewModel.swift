@@ -454,6 +454,15 @@ public final class BacklogViewModel {
         persistUIState()
     }
 
+    /// Resolves and caches `activeConfig` off `@MainActor` so links (`⌘L`, browser buttons,
+    /// Jira URL interception) use the real Jira base URL even when launching onto a Ticket or Tempo tab.
+    public func ensureConfigLoaded() async {
+        guard activeConfig == nil else { return }
+        if let resolved = try? await credentialProvider.resolveAsync() {
+            self.activeConfig = resolved
+        }
+    }
+
     public func loadIfNeeded() async {
         guard !hasRefreshedThisSession && !isLoading else { return }
         await refresh()

@@ -41,8 +41,9 @@ struct TicketCommentsSectionView: View {
                 } else {
                     Divider()
 
-                    // LazyVStack avoids eagerly instantiating NSTextViews for dozens of offscreen comments on open.
-                    LazyVStack(alignment: .leading, spacing: metrics.pt(14)) {
+                    // Use VStack inside the clipped card so macOS ScrollView + NSViewRepresentable
+                    // (RichBlocksView) always measure and render every comment accurately.
+                    VStack(alignment: .leading, spacing: metrics.pt(14)) {
                         ForEach(comments) { comment in
                             TicketCommentRowView(
                                 comment: comment,

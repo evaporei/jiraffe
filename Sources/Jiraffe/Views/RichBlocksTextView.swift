@@ -271,6 +271,9 @@ private final class RichDocumentTextView: NSTextView {
             setSelectedRange(previousSelection)
         }
 
+        if let textContainer {
+            layoutManager?.ensureLayout(for: textContainer)
+        }
         documentRevision &+= 1
         cachedMeasuredRevision = -1
         invalidateIntrinsicContentSize()

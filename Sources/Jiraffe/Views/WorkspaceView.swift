@@ -88,6 +88,9 @@ struct WorkspaceView: View {
                 }
             )
         }
+        .task {
+            await viewModel.ensureConfigLoaded()
+        }
         .onChange(of: viewModel.snapshot?.board) { _, newBoard in
             if let board = newBoard {
                 tabStore.syncPrimaryBoardTab(board: board)

@@ -461,4 +461,30 @@ struct BacklogViewModelTests {
         #expect(vm.snapshot?.sections[2].tickets.map(\.key) == ["DEMO-3", "DEMO-2"])
         #expect(vm.errorMessage?.contains("Sprint locked") == true)
     }
+
+    @Test("ensureConfigLoaded hydrates activeConfig baseURL from .env without loading the board")
+    @MainActor
+    func ensuresActiveConfigHydratesWithoutBoardRefresh() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dotEnv = tempDir.appendingPathComponent(".env")
+        try "ATTLASIAN_API_KEY=tok\nJIRA_BASE_URL=https://acme.atlassian.net\n".write(
+            to: dotEnv,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: dotEnv,
+            keychain: InMemoryKeychainStore(token: nil),
+            defaultsSuiteName: "jiraffe.config.test.\(UUID().uuidString)"
+        )
+        let vm = BacklogViewModel(credentialProvider: provider, persistenceStore: .disabled)
+        #expect(vm.activeConfig == nil)
+
+        await vm.ensureConfigLoaded()
+        #expect(vm.activeConfig?.baseURL.absoluteString == "https://acme.atlassian.net")
+    }
 }
