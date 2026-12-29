@@ -575,6 +575,36 @@ public struct JiraClient: Sendable {
         }
     }
 
+    public func searchUsers(
+        query: String,
+        maxResults: Int = 15
+    ) async throws -> [Assignee] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let dtos: [AssignableUserDTO] = try await get(
+            path: "/rest/api/3/user/search",
+            queryItems: [
+                URLQueryItem(name: "query", value: trimmed),
+                URLQueryItem(name: "maxResults", value: String(maxResults))
+            ]
+        )
+        return dtos.compactMap { dto in
+            guard dto.active != false else { return nil }
+            if let accountType = dto.accountType, accountType != "atlassian" {
+                return nil
+            }
+            let preferredAvatar = dto.avatarUrls?["48x48"]
+                ?? dto.avatarUrls?["32x32"]
+                ?? dto.avatarUrls?["24x24"]
+                ?? dto.avatarUrls?.values.first
+            return Assignee(
+                accountId: dto.accountId,
+                displayName: dto.displayName,
+                avatarURL: preferredAvatar.flatMap(URL.init(string:))
+            )
+        }
+    }
+
     public func searchAssignableUsers(
         projectKey: String,
         query: String = "",
@@ -834,11 +864,12 @@ public struct JiraClient: Sendable {
     public func addComment(
         issueKey: String,
         text: String,
-        parentId: String? = nil
+        parentId: String? = nil,
+        mentions: [String: String] = [:]
     ) async throws -> TicketComment {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         var payload: [String: Any] = [
-            "body": ADFBuilder.documentObject(from: text)
+            "body": ADFBuilder.documentObject(from: text, mentions: mentions)
         ]
         let normalizedParentId = parentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let normalizedParentId, !normalizedParentId.isEmpty {
@@ -864,12 +895,13 @@ public struct JiraClient: Sendable {
     public func updateComment(
         issueKey: String,
         commentId: String,
-        text: String
+        text: String,
+        mentions: [String: String] = [:]
     ) async throws -> TicketComment {
         let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         let encodedId = commentId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? commentId
         let payload: [String: Any] = [
-            "body": ADFBuilder.documentObject(from: text)
+            "body": ADFBuilder.documentObject(from: text, mentions: mentions)
         ]
         let body = try JSONSerialization.data(withJSONObject: payload)
         let responseData = try await sendRawData(
@@ -2284,6 +2316,7 @@ private struct AssignableUserDTO: Decodable {
     let accountId: String
     let displayName: String
     let active: Bool?
+    let accountType: String?
     let avatarUrls: [String: String]?
 }
 

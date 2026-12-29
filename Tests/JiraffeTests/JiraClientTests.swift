@@ -850,4 +850,50 @@ struct JiraClientTests {
         #expect(reply.id == "1004")
         #expect(reply.parentId == "1001")
     }
+
+    @Test("Searches active Atlassian users for @mentions and sends ADF mention nodes when posting comments")
+    func searchesUsersAndPostsMentionComment() async throws {
+        let transport = MockHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET" && path == "/rest/api/3/user/search" {
+                let usersJSON = """
+                [
+                  { "accountId": "u-juan", "displayName": "Juan Vargas", "active": true, "accountType": "atlassian" },
+                  { "accountId": "u-bot", "displayName": "Automation for Jira", "active": true, "accountType": "app" },
+                  { "accountId": "u-old", "displayName": "Juan Former", "active": false, "accountType": "atlassian" }
+                ]
+                """
+                return (Data(usersJSON.utf8), 200)
+            }
+            if request.httpMethod == "POST" && path == "/rest/api/3/issue/DEMO-77/comment" {
+                let bodyObj = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+                let adf = bodyObj?["body"] as? [String: Any]
+                let para = ((adf?["content"] as? [[String: Any]])?.first?["content"] as? [[String: Any]]) ?? []
+                let mention = para.first(where: { ($0["type"] as? String) == "mention" })
+                #expect((mention?["attrs"] as? [String: Any])?["id"] as? String == "u-juan")
+                #expect((mention?["attrs"] as? [String: Any])?["text"] as? String == "@Juan Vargas")
+
+                let createdJSON = """
+                {
+                  "id": "1005",
+                  "created": "2026-12-29T12:00:00.000-0300",
+                  "body": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "mention", "attrs": { "id": "u-juan", "text": "@Juan Vargas" } }] }] }
+                }
+                """
+                return (Data(createdJSON.utf8), 201)
+            }
+            return (Data("{}".utf8), 404)
+        }
+
+        let client = JiraClient(config: JiraConfig(apiToken: "tok"), transport: transport)
+        let users = try await client.searchUsers(query: "juan")
+        #expect(users.map(\.accountId) == ["u-juan"])
+
+        let comment = try await client.addComment(
+            issueKey: "DEMO-77",
+            text: "cc @Juan Vargas",
+            mentions: ["Juan Vargas": "u-juan"]
+        )
+        #expect(comment.id == "1005")
+    }
 }

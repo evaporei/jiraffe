@@ -572,4 +572,51 @@ struct TicketDetailTests {
             "comment-cyc-a"
         ])
     }
+
+    @Test("Detects @mention queries at cursor, ranks candidates, applies replacements, and emits Jira ADF mention nodes")
+    func mentionAutocompleteAndADFGeneration() throws {
+        // 1. Query detection & boundary rules
+        let q1 = MentionHelper.activeMentionQuery(in: "@", cursorUTF16Offset: 1)
+        #expect(q1 == ActiveMentionQuery(range: NSRange(location: 0, length: 1), query: ""))
+
+        let q2 = MentionHelper.activeMentionQuery(in: "Ping @juan v please", cursorUTF16Offset: 12)
+        #expect(q2 == ActiveMentionQuery(range: NSRange(location: 5, length: 7), query: "juan v"))
+
+        // Emails and leading space after '@' must not trigger
+        #expect(MentionHelper.activeMentionQuery(in: "user@iseatz.com", cursorUTF16Offset: 11) == nil)
+        #expect(MentionHelper.activeMentionQuery(in: "Hello @ world", cursorUTF16Offset: 8) == nil)
+
+        // 2. Candidate ranking (prefix > word-start > initials) & deduplication
+        let juan = Assignee(accountId: "acc-juan", displayName: "Juan Vargas")
+        let jose = Assignee(accountId: "acc-jose", displayName: "Jose Patria")
+        let eva = Assignee(accountId: "acc-eva", displayName: "Eva Pace")
+        let ranked = MentionHelper.rankCandidates(
+            local: [eva, juan, jose],
+            remote: [Assignee(accountId: "acc-juan", displayName: "Juan Vargas")],
+            query: "var"
+        )
+        #expect(ranked.map(\.accountId) == ["acc-juan"])
+
+        let initialsMatch = MentionHelper.rankCandidates(local: [eva, juan, jose], remote: [], query: "jp")
+        #expect(initialsMatch.map(\.accountId) == ["acc-jose"])
+
+        // 3. Replacing range avoids duplicate trailing spaces and places cursor right after mention
+        let applied = MentionHelper.applyingMention(juan, replacing: NSRange(location: 5, length: 7), in: "Ping @juan v please")
+        #expect(applied.text == "Ping @Juan Vargas please")
+        #expect(applied.newCursorUTF16Offset == 18)
+
+        // 4. ADFBuilder emits real Jira ADF mention nodes while preserving inline code & emails
+        let doc = ADFBuilder.documentObject(
+            from: "Hey @Juan Vargas and **@Jose Patria**, check `@Juan Vargas` or test@Juan Vargas.com",
+            mentions: ["Juan Vargas": "acc-juan", "Jose Patria": "acc-jose"]
+        )
+        let content = try #require(doc["content"] as? [[String: Any]])
+        let para = try #require(content.first?["content"] as? [[String: Any]])
+        let mentionNodes = para.filter { ($0["type"] as? String) == "mention" }
+        #expect(mentionNodes.count == 2)
+        #expect((mentionNodes[0]["attrs"] as? [String: Any])?["id"] as? String == "acc-juan")
+        #expect((mentionNodes[0]["attrs"] as? [String: Any])?["text"] as? String == "@Juan Vargas")
+        #expect((mentionNodes[1]["attrs"] as? [String: Any])?["id"] as? String == "acc-jose")
+        #expect((mentionNodes[1]["attrs"] as? [String: Any])?["text"] as? String == "@Jose Patria")
+    }
 }

@@ -21,11 +21,13 @@ struct TicketCommentsSectionView: View {
     let activeFindQuery: String
     let activeFindScrollTargetID: String?
     @Binding var activeInlineEditorCount: Int
+    let localMentionCandidates: [Assignee]
+    let searchMentionUsers: (String) async throws -> [Assignee]
     let canEditComment: (TicketComment) -> Bool
     let commentBrowseURL: (String) -> URL?
-    let onAddComment: (String) async -> Bool
-    let onReplyComment: (String, String) async -> Bool
-    let onUpdateComment: (String, String) async -> Bool
+    let onAddComment: (String, [String: String]) async -> Bool
+    let onReplyComment: (String, String, [String: String]) async -> Bool
+    let onUpdateComment: (String, String, [String: String]) async -> Bool
 
     @Environment(\.zoomMetrics) private var metrics
     @State private var visibleCommentCount: Int = TicketCommentsSectionView.initialBatchSize
@@ -48,6 +50,8 @@ struct TicketCommentsSectionView: View {
                 TicketCommentComposerView(
                     isPostingComment: isPostingComment,
                     isBlockedByInlineEditor: activeInlineEditorCount > 0,
+                    localMentionCandidates: localMentionCandidates,
+                    searchMentionUsers: searchMentionUsers,
                     onSubmit: onAddComment
                 )
 
@@ -83,15 +87,17 @@ struct TicketCommentsSectionView: View {
                                 activeFindQuery: activeFindQuery,
                                 commentURL: commentBrowseURL(comment.id),
                                 activeInlineEditorCount: $activeInlineEditorCount,
-                                onReply: { draft in
-                                    let ok = await onReplyComment(comment.id, draft)
+                                localMentionCandidates: localMentionCandidates,
+                                searchMentionUsers: searchMentionUsers,
+                                onReply: { draft, mentions in
+                                    let ok = await onReplyComment(comment.id, draft, mentions)
                                     if ok && visibleCommentCount < commentThreadItems.count + 1 {
                                         visibleCommentCount = max(visibleCommentCount + 1, commentThreadItems.count + 1)
                                     }
                                     return ok
                                 },
-                                onSaveEdit: { draft in
-                                    await onUpdateComment(comment.id, draft)
+                                onSaveEdit: { draft, mentions in
+                                    await onUpdateComment(comment.id, draft, mentions)
                                 }
                             )
                             .id("comment-\(comment.id)")
@@ -155,11 +161,13 @@ private struct CommentBatchProgressDriver: View {
 private struct TicketCommentComposerView: View {
     let isPostingComment: Bool
     let isBlockedByInlineEditor: Bool
-    let onSubmit: (String) async -> Bool
+    let localMentionCandidates: [Assignee]
+    let searchMentionUsers: (String) async throws -> [Assignee]
+    let onSubmit: (String, [String: String]) async -> Bool
 
     @Environment(\.zoomMetrics) private var metrics
     @State private var newCommentText = ""
-    @FocusState private var isFocused: Bool
+    @State private var selectedMentions: [String: String] = [:]
 
     var body: some View {
         let canPost = !newCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -167,39 +175,18 @@ private struct TicketCommentComposerView: View {
             && !isBlockedByInlineEditor
 
         VStack(alignment: .leading, spacing: metrics.pt(8)) {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $newCommentText)
-                    .font(metrics.body)
-                    .scrollContentBackground(.hidden)
-                    .focused($isFocused)
-                    .padding(metrics.pt(6))
-                    .frame(minHeight: metrics.pt(76), maxHeight: metrics.pt(180))
-
-                if newCommentText.isEmpty {
-                    Text("Add a comment…")
-                        .font(metrics.body)
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, metrics.pt(11))
-                        .padding(.vertical, metrics.pt(7))
-                        .allowsHitTesting(false)
-                }
-            }
-            .background(
-                Color(nsColor: .textBackgroundColor),
-                in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
-                    .strokeBorder(
-                        isFocused
-                            ? Color.accentColor.opacity(0.85)
-                            : Color(nsColor: .separatorColor).opacity(0.6),
-                        lineWidth: isFocused ? 1.5 : 1
-                    )
+            MentionCommentEditorView(
+                text: $newCommentText,
+                selectedMentions: $selectedMentions,
+                placeholder: "Add a comment… (type @ to mention)",
+                minHeight: metrics.pt(76),
+                maxHeight: metrics.pt(180),
+                localCandidates: localMentionCandidates,
+                searchUsers: searchMentionUsers
             )
 
             HStack(spacing: metrics.pt(8)) {
-                Text("Markdown supported · ⌘↩ to post")
+                Text("Markdown & @mentions · ⌘↩ to post")
                     .font(metrics.caption2)
                     .foregroundStyle(.tertiary)
 
@@ -208,6 +195,7 @@ private struct TicketCommentComposerView: View {
                 if !newCommentText.isEmpty {
                     Button("Clear") {
                         newCommentText = ""
+                        selectedMentions = [:]
                     }
                     .buttonStyle(.borderless)
                     .font(metrics.callout)
@@ -238,9 +226,12 @@ private struct TicketCommentComposerView: View {
     private func submit() {
         let draft = newCommentText
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let mergedMentions = MentionHelper.mentionMap(from: localMentionCandidates)
+            .merging(selectedMentions) { _, chosen in chosen }
         Task {
-            if await onSubmit(draft) {
+            if await onSubmit(draft, mergedMentions) {
                 newCommentText = ""
+                selectedMentions = [:]
             }
         }
     }
@@ -260,16 +251,18 @@ private struct TicketCommentRowView: View {
     let activeFindQuery: String
     let commentURL: URL?
     @Binding var activeInlineEditorCount: Int
-    let onReply: (String) async -> Bool
-    let onSaveEdit: (String) async -> Bool
+    let localMentionCandidates: [Assignee]
+    let searchMentionUsers: (String) async throws -> [Assignee]
+    let onReply: (String, [String: String]) async -> Bool
+    let onSaveEdit: (String, [String: String]) async -> Bool
 
     @Environment(\.zoomMetrics) private var metrics
     @State private var isEditing = false
     @State private var editingText = ""
+    @State private var editMentions: [String: String] = [:]
     @State private var isReplying = false
     @State private var replyText = ""
-    @FocusState private var isEditFocused: Bool
-    @FocusState private var isReplyFocused: Bool
+    @State private var replyMentions: [String: String] = [:]
 
     private var isEdited: Bool {
         guard let created = comment.created, let updated = comment.updated else { return false }
@@ -330,24 +323,20 @@ private struct TicketCommentRowView: View {
                     let canSave = !editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
 
                     VStack(alignment: .leading, spacing: metrics.pt(8)) {
-                        TextEditor(text: $editingText)
-                            .font(metrics.body)
-                            .scrollContentBackground(.hidden)
-                            .focused($isEditFocused)
-                            .padding(metrics.pt(6))
-                            .frame(minHeight: metrics.pt(76), maxHeight: metrics.pt(220))
-                            .background(
-                                Color(nsColor: .textBackgroundColor),
-                                in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
-                                    .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1.5)
-                            )
-                            .onExitCommand { cancelEditing() }
+                        MentionCommentEditorView(
+                            text: $editingText,
+                            selectedMentions: $editMentions,
+                            placeholder: "Edit comment… (type @ to mention)",
+                            minHeight: metrics.pt(76),
+                            maxHeight: metrics.pt(220),
+                            autoFocus: true,
+                            localCandidates: localMentionCandidates,
+                            searchUsers: searchMentionUsers,
+                            onEscape: { cancelEditing() }
+                        )
 
                         HStack(spacing: metrics.pt(8)) {
-                            Text("Markdown supported · ⌘↩ to save · Esc to cancel")
+                            Text("Markdown & @mentions · ⌘↩ to save · Esc to cancel")
                                 .font(metrics.caption2)
                                 .foregroundStyle(.tertiary)
 
@@ -412,35 +401,20 @@ private struct TicketCommentRowView: View {
                 let replyIndent = visualDepth < maxVisualDepth ? indentStep : 0
 
                 VStack(alignment: .leading, spacing: metrics.pt(8)) {
-                    ZStack(alignment: .topLeading) {
-                        TextEditor(text: $replyText)
-                            .font(metrics.body)
-                            .scrollContentBackground(.hidden)
-                            .focused($isReplyFocused)
-                            .padding(metrics.pt(6))
-                            .frame(minHeight: metrics.pt(64), maxHeight: metrics.pt(180))
-                            .onExitCommand { cancelReplying() }
-
-                        if replyText.isEmpty {
-                            Text("Write a reply…")
-                                .font(metrics.body)
-                                .foregroundStyle(.tertiary)
-                                .padding(.horizontal, metrics.pt(11))
-                                .padding(.vertical, metrics.pt(7))
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .background(
-                        Color(nsColor: .textBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: metrics.pt(7), style: .continuous)
-                            .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1.5)
+                    MentionCommentEditorView(
+                        text: $replyText,
+                        selectedMentions: $replyMentions,
+                        placeholder: "Write a reply… (type @ to mention)",
+                        minHeight: metrics.pt(64),
+                        maxHeight: metrics.pt(180),
+                        autoFocus: true,
+                        localCandidates: localMentionCandidates,
+                        searchUsers: searchMentionUsers,
+                        onEscape: { cancelReplying() }
                     )
 
                     HStack(spacing: metrics.pt(8)) {
-                        Text("Markdown supported · ⌘↩ to reply · Esc to cancel")
+                        Text("Markdown & @mentions · ⌘↩ to reply · Esc to cancel")
                             .font(metrics.caption2)
                             .foregroundStyle(.tertiary)
 
@@ -512,9 +486,9 @@ private struct TicketCommentRowView: View {
         guard !isEditing else { return }
         if isReplying { cancelReplying() }
         editingText = ADFMarkdownSerializer.markdown(from: comment.blocks)
+        editMentions = [:]
         isEditing = true
         activeInlineEditorCount += 1
-        isEditFocused = true
     }
 
     private func cancelEditing() {
@@ -522,20 +496,22 @@ private struct TicketCommentRowView: View {
         isEditing = false
         activeInlineEditorCount = max(0, activeInlineEditorCount - 1)
         editingText = ""
-        isEditFocused = false
+        editMentions = [:]
     }
 
     private func saveEdit() {
         let draft = editingText
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let mergedMentions = MentionHelper.mentionMap(from: localMentionCandidates)
+            .merging(editMentions) { _, chosen in chosen }
         Task {
-            if await onSaveEdit(draft) {
+            if await onSaveEdit(draft, mergedMentions) {
                 if isEditing {
                     isEditing = false
                     activeInlineEditorCount = max(0, activeInlineEditorCount - 1)
                 }
                 editingText = ""
-                isEditFocused = false
+                editMentions = [:]
             }
         }
     }
@@ -544,9 +520,9 @@ private struct TicketCommentRowView: View {
         guard !isReplying else { return }
         if isEditing { cancelEditing() }
         replyText = ""
+        replyMentions = [:]
         isReplying = true
         activeInlineEditorCount += 1
-        isReplyFocused = true
     }
 
     private func cancelReplying() {
@@ -554,20 +530,22 @@ private struct TicketCommentRowView: View {
         isReplying = false
         activeInlineEditorCount = max(0, activeInlineEditorCount - 1)
         replyText = ""
-        isReplyFocused = false
+        replyMentions = [:]
     }
 
     private func submitReply() {
         let draft = replyText
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let mergedMentions = MentionHelper.mentionMap(from: localMentionCandidates)
+            .merging(replyMentions) { _, chosen in chosen }
         Task {
-            if await onReply(draft) {
+            if await onReply(draft, mergedMentions) {
                 if isReplying {
                     isReplying = false
                     activeInlineEditorCount = max(0, activeInlineEditorCount - 1)
                 }
                 replyText = ""
-                isReplyFocused = false
+                replyMentions = [:]
             }
         }
     }

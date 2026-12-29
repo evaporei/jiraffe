@@ -552,6 +552,24 @@ public final class BacklogViewModel {
         return try await client.searchAssignableUsers(projectKey: projectKey, query: query, maxResults: 25)
     }
 
+    /// Searches all active Jira users (devs, QA, PMs, etc.) for `@mention` autocompletion in comments,
+    /// falling back to project-assignable users if `/user/search` is restricted.
+    public func searchMentionableUsers(query: String, ticketKey: String? = nil) async throws -> [Assignee] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let client = try await resolvedClient()
+        if let users = try? await client.searchUsers(query: trimmed, maxResults: 15), !users.isEmpty {
+            return users
+        }
+        let fallbackProject: String = {
+            if let ticketKey, let dash = ticketKey.firstIndex(of: "-") {
+                return String(ticketKey[..<dash])
+            }
+            return snapshot?.board.projectKey ?? "DEMO"
+        }()
+        return try await client.searchAssignableUsers(projectKey: fallbackProject, query: trimmed, maxResults: 15)
+    }
+
     public func searchLabels(query: String) async throws -> [String] {
         let client = try await resolvedClient()
         return try await client.searchLabels(query: query)

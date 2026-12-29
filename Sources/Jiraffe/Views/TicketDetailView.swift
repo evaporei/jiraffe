@@ -377,6 +377,10 @@ struct TicketDetailView: View {
             }
 
             // Comments (threaded tree, progressively batched inside VStack, isolated composer & per-row editors)
+            let localMentionCandidates = MentionHelper.collectLocalCandidates(
+                detail: detail,
+                boardAssignees: boardViewModel.availableAssignees.map(\.assignee)
+            )
             TicketCommentsSectionView(
                 ticketKey: ticketKey,
                 tabController: tabController,
@@ -390,16 +394,20 @@ struct TicketDetailView: View {
                 activeFindQuery: activeFindQuery,
                 activeFindScrollTargetID: activeFindScrollTargetID,
                 activeInlineEditorCount: $activeInlineEditorCount,
+                localMentionCandidates: localMentionCandidates,
+                searchMentionUsers: { query in
+                    try await boardViewModel.searchMentionableUsers(query: query, ticketKey: ticketKey)
+                },
                 canEditComment: { detailStore.canEditComment($0) },
                 commentBrowseURL: { commentBrowseURL(for: $0) },
-                onAddComment: { draft in
-                    await detailStore.addComment(key: ticketKey, text: draft)
+                onAddComment: { draft, mentions in
+                    await detailStore.addComment(key: ticketKey, text: draft, mentions: mentions)
                 },
-                onReplyComment: { parentID, draft in
-                    await detailStore.addComment(key: ticketKey, text: draft, parentId: parentID)
+                onReplyComment: { parentID, draft, mentions in
+                    await detailStore.addComment(key: ticketKey, text: draft, parentId: parentID, mentions: mentions)
                 },
-                onUpdateComment: { commentID, draft in
-                    await detailStore.updateComment(key: ticketKey, commentId: commentID, text: draft)
+                onUpdateComment: { commentID, draft, mentions in
+                    await detailStore.updateComment(key: ticketKey, commentId: commentID, text: draft, mentions: mentions)
                 }
             )
             .id("comments-section")

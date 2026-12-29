@@ -439,7 +439,20 @@ struct ADFMark: Decodable, Sendable {
 
 public enum ADFBuilder {
     /// Builds a valid Jira Cloud Atlassian Document Format (ADF v1) dictionary from plain text / lightweight Markdown.
-    public static func documentObject(from rawText: String) -> [String: Any] {
+    /// When `mentions` (`displayName -> accountId`) is provided, `@DisplayName` tokens outside code spans and links
+    /// are emitted as real Jira Cloud ADF `mention` nodes so Jira renders mention pills and notifies the user.
+    public static func documentObject(
+        from rawText: String,
+        mentions: [String: String] = [:]
+    ) -> [String: Any] {
+        let sortedMentions: [(displayName: String, accountId: String)] = mentions
+            .compactMap { key, value in
+                let name = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                let id = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, !id.isEmpty else { return nil }
+                return (name, id)
+            }
+            .sorted { $0.displayName.count > $1.displayName.count }
         let normalized = rawText
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -489,7 +502,7 @@ public enum ADFBuilder {
                 contentNodes.append([
                     "type": "heading",
                     "attrs": ["level": level],
-                    "content": parseInlineNodes(headingText)
+                    "content": parseInlineNodes(headingText, mentions: sortedMentions)
                 ])
                 idx += 1
                 continue
@@ -514,7 +527,7 @@ public enum ADFBuilder {
                 var inline: [[String: Any]] = []
                 for (qIdx, qLine) in quoteLines.enumerated() {
                     if qIdx > 0 { inline.append(["type": "hardBreak"]) }
-                    inline.append(contentsOf: parseInlineNodes(qLine))
+                    inline.append(contentsOf: parseInlineNodes(qLine, mentions: sortedMentions))
                 }
                 contentNodes.append([
                     "type": "blockquote",
@@ -532,7 +545,7 @@ public enum ADFBuilder {
                         "type": "listItem",
                         "content": [[
                             "type": "paragraph",
-                            "content": parseInlineNodes(itemText)
+                            "content": parseInlineNodes(itemText, mentions: sortedMentions)
                         ]]
                     ])
                     idx += 1
@@ -561,7 +574,7 @@ public enum ADFBuilder {
                         "content": [
                             [
                                 "type": "paragraph",
-                                "content": parseInlineNodes(itemText)
+                                "content": parseInlineNodes(itemText, mentions: sortedMentions)
                             ]
                         ]
                     ])
@@ -599,7 +612,7 @@ public enum ADFBuilder {
                 if lineIndex > 0 {
                     inlineContent.append(["type": "hardBreak"])
                 }
-                inlineContent.append(contentsOf: parseInlineNodes(pLine))
+                inlineContent.append(contentsOf: parseInlineNodes(pLine, mentions: sortedMentions))
             }
             if !inlineContent.isEmpty {
                 contentNodes.append([
@@ -648,12 +661,15 @@ public enum ADFBuilder {
         pattern: #"(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^\s)]+\)|https?://[^\s)]+)"#
     )
 
-    private static func parseInlineNodes(_ text: String) -> [[String: Any]] {
+    private static func parseInlineNodes(
+        _ text: String,
+        mentions: [(displayName: String, accountId: String)] = []
+    ) -> [[String: Any]] {
         // Tokenize inline code `...`, bold **...**, markdown links [label](url), and bare https:// URLs.
         let nsText = text as NSString
         let matches = Self.inlineTokenRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else {
-            return [["type": "text", "text": text]]
+            return parsePlainTextWithMentions(text, mentions: mentions)
         }
 
         var nodes: [[String: Any]] = []
@@ -663,7 +679,7 @@ public enum ADFBuilder {
             if match.range.location > cursor {
                 let plain = nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
                 if !plain.isEmpty {
-                    nodes.append(["type": "text", "text": plain])
+                    nodes.append(contentsOf: parsePlainTextWithMentions(plain, mentions: mentions))
                 }
             }
 
@@ -677,11 +693,28 @@ public enum ADFBuilder {
                 ])
             } else if token.hasPrefix("**"), token.hasSuffix("**"), token.count >= 4 {
                 let inner = String(token.dropFirst(2).dropLast(2))
-                nodes.append([
-                    "type": "text",
-                    "text": inner,
-                    "marks": [["type": "strong"]]
-                ])
+                // Support editing existing comments where ADFParser rendered mentions as **@Name**
+                if !mentions.isEmpty,
+                   inner.hasPrefix("@"),
+                   let matched = mentions.first(where: {
+                       "@\($0.displayName)".caseInsensitiveCompare(inner) == .orderedSame
+                   })
+                {
+                    nodes.append([
+                        "type": "mention",
+                        "attrs": [
+                            "id": matched.accountId,
+                            "text": "@\(matched.displayName)",
+                            "accessLevel": ""
+                        ]
+                    ])
+                } else {
+                    nodes.append([
+                        "type": "text",
+                        "text": inner,
+                        "marks": [["type": "strong"]]
+                    ])
+                }
             } else if token.hasPrefix("["), let mid = token.range(of: "]("), token.hasSuffix(")") {
                 let label = String(token[token.index(after: token.startIndex)..<mid.lowerBound])
                 let url = String(token[mid.upperBound..<token.index(before: token.endIndex)])
@@ -697,7 +730,7 @@ public enum ADFBuilder {
                     "marks": [["type": "link", "attrs": ["href": token]]]
                 ])
             } else {
-                nodes.append(["type": "text", "text": token])
+                nodes.append(contentsOf: parsePlainTextWithMentions(token, mentions: mentions))
             }
 
             cursor = match.range.location + match.range.length
@@ -706,11 +739,88 @@ public enum ADFBuilder {
         if cursor < nsText.length {
             let tail = nsText.substring(from: cursor)
             if !tail.isEmpty {
-                nodes.append(["type": "text", "text": tail])
+                nodes.append(contentsOf: parsePlainTextWithMentions(tail, mentions: mentions))
             }
         }
 
         return nodes.isEmpty ? [["type": "text", "text": text]] : nodes
+    }
+
+    private static func parsePlainTextWithMentions(
+        _ plain: String,
+        mentions: [(displayName: String, accountId: String)]
+    ) -> [[String: Any]] {
+        guard !mentions.isEmpty, plain.contains("@") else {
+            return [["type": "text", "text": plain]]
+        }
+
+        var nodes: [[String: Any]] = []
+        var buffer = ""
+        var index = plain.startIndex
+
+        while index < plain.endIndex {
+            if plain[index] == "@" {
+                let validBefore: Bool
+                if index == plain.startIndex {
+                    validBefore = true
+                } else {
+                    let prev = plain[plain.index(before: index)]
+                    validBefore = !prev.isLetter && !prev.isNumber && prev != "_"
+                }
+
+                if validBefore {
+                    let afterAt = plain.index(after: index)
+                    var matchedMention: (displayName: String, accountId: String, endIndex: String.Index)?
+                    for candidate in mentions {
+                        let nameLen = candidate.displayName.count
+                        guard let endIdx = plain.index(afterAt, offsetBy: nameLen, limitedBy: plain.endIndex) else {
+                            continue
+                        }
+                        let slice = plain[afterAt..<endIdx]
+                        guard slice.caseInsensitiveCompare(candidate.displayName) == .orderedSame else {
+                            continue
+                        }
+                        let validAfter: Bool
+                        if endIdx == plain.endIndex {
+                            validAfter = true
+                        } else {
+                            let next = plain[endIdx]
+                            validAfter = !next.isLetter && !next.isNumber && next != "_"
+                        }
+                        if validAfter {
+                            matchedMention = (candidate.displayName, candidate.accountId, endIdx)
+                            break
+                        }
+                    }
+
+                    if let match = matchedMention {
+                        if !buffer.isEmpty {
+                            nodes.append(["type": "text", "text": buffer])
+                            buffer = ""
+                        }
+                        nodes.append([
+                            "type": "mention",
+                            "attrs": [
+                                "id": match.accountId,
+                                "text": "@\(match.displayName)",
+                                "accessLevel": ""
+                            ]
+                        ])
+                        index = match.endIndex
+                        continue
+                    }
+                }
+            }
+
+            buffer.append(plain[index])
+            index = plain.index(after: index)
+        }
+
+        if !buffer.isEmpty {
+            nodes.append(["type": "text", "text": buffer])
+        }
+
+        return nodes.isEmpty ? [["type": "text", "text": plain]] : nodes
     }
 }
 

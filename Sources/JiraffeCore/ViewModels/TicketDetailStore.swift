@@ -383,7 +383,12 @@ public final class TicketDetailStore {
     }
 
     @discardableResult
-    public func addComment(key: String, text: String, parentId: String? = nil) async -> Bool {
+    public func addComment(
+        key: String,
+        text: String,
+        parentId: String? = nil,
+        mentions: [String: String] = [:]
+    ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
@@ -410,7 +415,8 @@ public final class TicketDetailStore {
             let createdComment = try await client.addComment(
                 issueKey: key,
                 text: trimmed,
-                parentId: isReply ? normalizedParentId : nil
+                parentId: isReply ? normalizedParentId : nil,
+                mentions: mentions
             )
             if let existingDetail = item.detail {
                 var updatedComments = existingDetail.comments
@@ -432,7 +438,8 @@ public final class TicketDetailStore {
     public func updateComment(
         key: String,
         commentId: String,
-        text: String
+        text: String,
+        mentions: [String: String] = [:]
     ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -447,7 +454,8 @@ public final class TicketDetailStore {
             let updatedComment = try await client.updateComment(
                 issueKey: key,
                 commentId: commentId,
-                text: trimmed
+                text: trimmed,
+                mentions: mentions
             )
             if let existingDetail = item.detail {
                 let replacedComments = existingDetail.comments.map { comment in
