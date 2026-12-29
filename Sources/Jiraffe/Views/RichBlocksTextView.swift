@@ -215,19 +215,28 @@ private final class RichDocumentTextView: NSTextView {
     private var blockRanges: [String: NSRange] = [:]
     private var zoomScale: CGFloat = 1.0
     private var cachedSizesByHalfPointWidth: [Int: CGSize] = [:]
+    private var isMeasuring = false
 
     static func makeTextKit1() -> RichDocumentTextView {
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
+        let initialWidth = max(120, Self.lastKnownWidth)
         let textContainer = NSTextContainer(
-            size: NSSize(width: Self.lastKnownWidth, height: CGFloat.greatestFiniteMagnitude)
+            size: NSSize(width: initialWidth, height: CGFloat.greatestFiniteMagnitude)
         )
         textContainer.widthTracksTextView = false
         textContainer.lineFragmentPadding = 0
         layoutManager.addTextContainer(textContainer)
         textStorage.addLayoutManager(layoutManager)
 
-        let textView = RichDocumentTextView(frame: .zero, textContainer: textContainer)
+        let textView = RichDocumentTextView(
+            frame: NSRect(x: 0, y: 0, width: initialWidth, height: 1),
+            textContainer: textContainer
+        )
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
@@ -305,6 +314,8 @@ private final class RichDocumentTextView: NSTextView {
         if containerWidth > 100 {
             Self.lastKnownWidth = containerWidth
         }
+        isMeasuring = true
+        defer { isMeasuring = false }
         if abs(textContainer.containerSize.width - containerWidth) > 0.5 {
             textContainer.containerSize = NSSize(
                 width: containerWidth,
@@ -323,7 +334,9 @@ private final class RichDocumentTextView: NSTextView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        guard let textContainer else { return }
+        // Ignore zero/degenerate initial frames and re-entrant callbacks triggered while
+        // `measuredSize(forWidth:)` updates `textContainer.containerSize`.
+        guard !isMeasuring, newSize.width > 1, let textContainer else { return }
         let targetWidth = max(1, newSize.width - textContainerInset.width * 2)
         if abs(textContainer.containerSize.width - targetWidth) > 0.5 {
             textContainer.containerSize = NSSize(
