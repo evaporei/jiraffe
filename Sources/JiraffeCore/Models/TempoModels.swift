@@ -427,10 +427,8 @@ public enum TempoDurationFormatter {
         }
 
         // Tokenized form like "1h 30m", "1.5h", "45m", "2h15m"
-        let pattern = #"(\d+(?:[.,]\d+)?)\s*([hm])"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        let matches = regex.matches(in: trimmed, range: nsRange)
+        let matches = Self.durationTokenRegex.matches(in: trimmed, range: nsRange)
         guard !matches.isEmpty else { return nil }
 
         // Verify no stray non-whitespace characters outside matched tokens
@@ -460,6 +458,10 @@ public enum TempoDurationFormatter {
         return rounded > 0 ? rounded : nil
     }
 
+    private static let durationTokenRegex = try! NSRegularExpression(
+        pattern: #"(\d+(?:[.,]\d+)?)\s*([hm])"#
+    )
+
     /// Parses Tempo `HH:MM:SS` or `HH:MM` wall-clock strings into seconds from midnight.
     public static func parseStartTimeSeconds(_ value: String?) -> Int {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
@@ -475,13 +477,31 @@ public enum TempoDurationFormatter {
 }
 
 public enum TempoWeekMath {
-    public static var isoCalendar: Calendar {
+    private static let cachedISOCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2 // Monday
         calendar.minimumDaysInFirstWeek = 4
         calendar.timeZone = .current
         return calendar
+    }()
+
+    public static var isoCalendar: Calendar {
+        cachedISOCalendar
     }
+
+    private static let rangeFormatterLock = NSLock()
+    private static let dayMonthFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd MMM"
+        return f
+    }()
+    private static let endWithYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd MMM, yyyy"
+        return f
+    }()
 
     /// Returns midnight of the Monday for the week containing `date`.
     public static func monday(containing date: Date, calendar: Calendar = isoCalendar) -> Date {
@@ -511,19 +531,21 @@ public enum TempoWeekMath {
         let start = monday(containing: mondayDate, calendar: calendar)
         let end = calendar.date(byAdding: .day, value: 6, to: start) ?? start
 
-        let dayMonth = DateFormatter()
-        dayMonth.calendar = calendar
-        dayMonth.timeZone = calendar.timeZone
-        dayMonth.locale = Locale(identifier: "en_US_POSIX")
-        dayMonth.dateFormat = "dd MMM"
-
-        let endWithYear = DateFormatter()
-        endWithYear.calendar = calendar
-        endWithYear.timeZone = calendar.timeZone
-        endWithYear.locale = Locale(identifier: "en_US_POSIX")
-        endWithYear.dateFormat = "dd MMM, yyyy"
-
-        return "\(dayMonth.string(from: start)) – \(endWithYear.string(from: end))"
+        return rangeFormatterLock.withLock {
+            if dayMonthFormatter.calendar != calendar {
+                dayMonthFormatter.calendar = calendar
+            }
+            if dayMonthFormatter.timeZone != calendar.timeZone {
+                dayMonthFormatter.timeZone = calendar.timeZone
+            }
+            if endWithYearFormatter.calendar != calendar {
+                endWithYearFormatter.calendar = calendar
+            }
+            if endWithYearFormatter.timeZone != calendar.timeZone {
+                endWithYearFormatter.timeZone = calendar.timeZone
+            }
+            return "\(dayMonthFormatter.string(from: start)) – \(endWithYearFormatter.string(from: end))"
+        }
     }
 
     /// Default schedule fallback when Tempo's user-schedule endpoint is unavailable (Mon–Fri 8h, Sat–Sun 0h).

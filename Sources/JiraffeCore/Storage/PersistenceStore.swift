@@ -52,14 +52,160 @@ public struct PersistedTicketCacheEntry: Sendable, Equatable, Codable {
     }
 }
 
+/// Coalesces and executes persistence writes on a serial background utility queue so
+/// `@MainActor` UI interactions never stall waiting on JSON encoding or atomic disk I/O.
+private final class PersistenceWriteCoordinator: @unchecked Sendable {
+    static let shared = PersistenceWriteCoordinator()
+
+    private enum PendingOperation {
+        case write(directory: URL, encode: @Sendable () -> Data?)
+        case delete
+    }
+
+    private let queue = DispatchQueue(label: "com.evaporei.jiraffe.persistence", qos: .utility)
+    private let lock = NSLock()
+    private var pending: [URL: PendingOperation] = [:]
+    private var inFlightCount = 0
+    private var ensuredDirectories: Set<String> = []
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    func enqueueWrite<T: Encodable & Sendable>(_ value: T, to fileURL: URL, directory: URL) {
+        let key = fileURL.standardizedFileURL
+        let encode: @Sendable () -> Data? = { [weak self] in
+            guard let self else { return nil }
+            return try? self.encoder.encode(value)
+        }
+        enqueue(.write(directory: directory.standardizedFileURL, encode: encode), for: key)
+    }
+
+    func enqueueDelete(at fileURL: URL) {
+        enqueue(.delete, for: fileURL.standardizedFileURL)
+    }
+
+    func writeSynchronously<T: Encodable>(_ value: T, to fileURL: URL, directory: URL) {
+        let key = fileURL.standardizedFileURL
+        let dir = directory.standardizedFileURL
+        queue.sync {
+            lock.withLock {
+                _ = pending.removeValue(forKey: key)
+            }
+            if let data = try? encoder.encode(value) {
+                performWrite(data: data, to: key, directory: dir)
+            }
+        }
+    }
+
+    func deleteSynchronously(at fileURL: URL) {
+        let key = fileURL.standardizedFileURL
+        queue.sync {
+            lock.withLock {
+                _ = pending.removeValue(forKey: key)
+            }
+            try? FileManager.default.removeItem(at: key)
+        }
+    }
+
+    func waitIfPending(for fileURL: URL) {
+        let key = fileURL.standardizedFileURL
+        let needsFlush: Bool = lock.withLock {
+            pending[key] != nil || inFlightCount > 0
+        }
+        if needsFlush {
+            queue.sync {}
+        }
+    }
+
+    func waitIfPending(inDirectory directoryURL: URL) {
+        let prefix = directoryURL.standardizedFileURL.path
+        let needsFlush: Bool = lock.withLock {
+            if inFlightCount > 0 { return true }
+            return pending.keys.contains { $0.path.hasPrefix(prefix) }
+        }
+        if needsFlush {
+            queue.sync {}
+        }
+    }
+
+    func flush() {
+        queue.sync {}
+    }
+
+    private func enqueue(_ op: PendingOperation, for fileURL: URL) {
+        let shouldSchedule: Bool = lock.withLock {
+            let alreadyQueued = pending[fileURL] != nil
+            pending[fileURL] = op
+            return !alreadyQueued
+        }
+        guard shouldSchedule else { return }
+
+        queue.async { [weak self] in
+            self?.drain(fileURL: fileURL)
+        }
+    }
+
+    private func drain(fileURL: URL) {
+        while true {
+            let nextOp: PendingOperation? = lock.withLock {
+                guard let op = pending.removeValue(forKey: fileURL) else {
+                    return nil
+                }
+                inFlightCount += 1
+                return op
+            }
+            guard let op = nextOp else { return }
+            defer {
+                lock.withLock { inFlightCount -= 1 }
+            }
+
+            switch op {
+            case .write(let directory, let encode):
+                if let data = encode() {
+                    performWrite(data: data, to: fileURL, directory: directory)
+                }
+            case .delete:
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
+    }
+
+    private func performWrite(data: Data, to fileURL: URL, directory: URL) {
+        do {
+            let dirPath = directory.path
+            if !ensuredDirectories.contains(dirPath) || !FileManager.default.fileExists(atPath: dirPath) {
+                try FileManager.default.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dirPath)
+                ensuredDirectories.insert(dirPath)
+            }
+            try data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        } catch {
+            // Persistence failures shouldn't crash interactive UI flows.
+        }
+    }
+}
+
 public struct PersistenceStore: Sendable {
     public static let disabled = PersistenceStore(baseDirectoryURL: nil, isEnabled: false)
 
     public let baseDirectoryURL: URL?
     private let isEnabled: Bool
+    private let synchronousWrites: Bool
 
-    public init(baseDirectoryURL: URL? = nil, isEnabled: Bool = true) {
+    public init(
+        baseDirectoryURL: URL? = nil,
+        isEnabled: Bool = true,
+        synchronousWrites: Bool = false
+    ) {
         self.isEnabled = isEnabled
+        self.synchronousWrites = synchronousWrites
         if !isEnabled {
             self.baseDirectoryURL = nil
         } else if let baseDirectoryURL {
@@ -71,6 +217,15 @@ public struct PersistenceStore: Sendable {
             ).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
             self.baseDirectoryURL = appSupport.appendingPathComponent("Jiraffe", isDirectory: true)
         }
+    }
+
+    /// Blocks until all pending background persistence writes have landed on disk.
+    public static func flushPendingWrites() {
+        PersistenceWriteCoordinator.shared.flush()
+    }
+
+    public func flush() {
+        PersistenceWriteCoordinator.shared.flush()
     }
 
     // MARK: - Tabs State
@@ -103,14 +258,109 @@ public struct PersistenceStore: Sendable {
         save(snapshot, filename: "board-cache.json")
     }
 
-    // MARK: - Ticket Cache
+    // MARK: - Ticket Cache (Per-Ticket Files + Legacy Migration)
+
+    private var ticketsDirectoryURL: URL? {
+        baseDirectoryURL?.appendingPathComponent("tickets", isDirectory: true)
+    }
+
+    private static func safeTicketFilename(for key: String) -> String {
+        let sanitized = key
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .map { ch -> Character in
+                (ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_")) ? ch : "_"
+            }
+        let stem = sanitized.isEmpty ? "UNKNOWN" : String(sanitized)
+        return "\(stem).json"
+    }
+
+    public func saveTicketEntry(_ entry: PersistedTicketCacheEntry) {
+        guard isEnabled, let ticketsDir = ticketsDirectoryURL else { return }
+        let fileURL = ticketsDir.appendingPathComponent(Self.safeTicketFilename(for: entry.key))
+        save(entry, to: fileURL, directory: ticketsDir)
+    }
+
+    public func deleteTicketEntry(key: String) {
+        guard isEnabled, let ticketsDir = ticketsDirectoryURL else { return }
+        let fileURL = ticketsDir.appendingPathComponent(Self.safeTicketFilename(for: key))
+        delete(at: fileURL)
+    }
+
+    public func loadTicketEntry(key: String) -> PersistedTicketCacheEntry? {
+        guard isEnabled, let ticketsDir = ticketsDirectoryURL else { return nil }
+        let fileURL = ticketsDir.appendingPathComponent(Self.safeTicketFilename(for: key))
+        if let entry = load(PersistedTicketCacheEntry.self, from: fileURL) {
+            return entry
+        }
+        return nil
+    }
 
     public func loadTicketCache() -> [String: PersistedTicketCacheEntry] {
-        load([String: PersistedTicketCacheEntry].self, filename: "tickets-cache.json") ?? [:]
+        guard isEnabled, let baseDir = baseDirectoryURL, let ticketsDir = ticketsDirectoryURL else {
+            return [:]
+        }
+        PersistenceWriteCoordinator.shared.waitIfPending(inDirectory: baseDir)
+
+        var result: [String: PersistedTicketCacheEntry] = [:]
+
+        // 1. Read legacy monolithic cache if present (migration compatibility)
+        let legacyURL = baseDir.appendingPathComponent("tickets-cache.json")
+        if let legacy = load([String: PersistedTicketCacheEntry].self, from: legacyURL) {
+            result = legacy
+        }
+
+        // 2. Overlay per-ticket files (source of truth going forward)
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: ticketsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            let decoder = makeDecoder()
+            for fileURL in files where fileURL.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: fileURL),
+                      let entry = try? decoder.decode(PersistedTicketCacheEntry.self, from: data)
+                else { continue }
+                result[entry.key] = entry
+            }
+        }
+
+        return result
     }
 
     public func saveTicketCache(_ cache: [String: PersistedTicketCacheEntry]) {
-        save(cache, filename: "tickets-cache.json")
+        guard isEnabled, let baseDir = baseDirectoryURL, let ticketsDir = ticketsDirectoryURL else { return }
+
+        // Remove legacy monolithic file once migrated to per-ticket files
+        let legacyURL = baseDir.appendingPathComponent("tickets-cache.json")
+        if FileManager.default.fileExists(atPath: legacyURL.path) {
+            delete(at: legacyURL)
+        }
+
+        let expectedFilenames = Set(cache.keys.map { Self.safeTicketFilename(for: $0) })
+        if let existing = try? FileManager.default.contentsOfDirectory(
+            at: ticketsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in existing where url.pathExtension == "json" && !expectedFilenames.contains(url.lastPathComponent) {
+                delete(at: url)
+            }
+        }
+
+        for entry in cache.values {
+            let fileURL = ticketsDir.appendingPathComponent(Self.safeTicketFilename(for: entry.key))
+            save(entry, to: fileURL, directory: ticketsDir)
+        }
+    }
+
+    /// Removes legacy `tickets-cache.json` after per-ticket files have been written or evicted.
+    public func removeLegacyTicketCacheIfPresent() {
+        guard isEnabled, let baseDir = baseDirectoryURL else { return }
+        let legacyURL = baseDir.appendingPathComponent("tickets-cache.json")
+        if FileManager.default.fileExists(atPath: legacyURL.path) {
+            delete(at: legacyURL)
+        }
     }
 
     // MARK: - Inspector Field Layout
@@ -125,8 +375,7 @@ public struct PersistenceStore: Sendable {
 
     public func clearInspectorLayout() {
         guard isEnabled, let dir = baseDirectoryURL else { return }
-        let fileURL = dir.appendingPathComponent("inspector-layout.json")
-        try? FileManager.default.removeItem(at: fileURL)
+        delete(at: dir.appendingPathComponent("inspector-layout.json"))
     }
 
     // MARK: - Recent Tickets
@@ -161,33 +410,44 @@ public struct PersistenceStore: Sendable {
 
     // MARK: - File I/O
 
-    private func load<T: Decodable>(_ type: T.Type, filename: String) -> T? {
-        guard isEnabled, let dir = baseDirectoryURL else { return nil }
-        let fileURL = dir.appendingPathComponent(filename)
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+    private func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(T.self, from: data)
+        return decoder
     }
 
-    private func save<T: Encodable>(_ value: T, filename: String) {
+    private func load<T: Decodable>(_ type: T.Type, filename: String) -> T? {
+        guard isEnabled, let dir = baseDirectoryURL else { return nil }
+        return load(type, from: dir.appendingPathComponent(filename))
+    }
+
+    private func load<T: Decodable>(_ type: T.Type, from fileURL: URL) -> T? {
+        guard isEnabled else { return nil }
+        PersistenceWriteCoordinator.shared.waitIfPending(for: fileURL)
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? makeDecoder().decode(T.self, from: data)
+    }
+
+    private func save<T: Encodable & Sendable>(_ value: T, filename: String) {
         guard isEnabled, let dir = baseDirectoryURL else { return }
-        do {
-            try FileManager.default.createDirectory(
-                at: dir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(value)
-            let fileURL = dir.appendingPathComponent(filename)
-            try data.write(to: fileURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        } catch {
-            // Persistence failures shouldn't crash interactive UI flows.
+        save(value, to: dir.appendingPathComponent(filename), directory: dir)
+    }
+
+    private func save<T: Encodable & Sendable>(_ value: T, to fileURL: URL, directory: URL) {
+        guard isEnabled else { return }
+        if synchronousWrites {
+            PersistenceWriteCoordinator.shared.writeSynchronously(value, to: fileURL, directory: directory)
+        } else {
+            PersistenceWriteCoordinator.shared.enqueueWrite(value, to: fileURL, directory: directory)
+        }
+    }
+
+    private func delete(at fileURL: URL) {
+        guard isEnabled else { return }
+        if synchronousWrites {
+            PersistenceWriteCoordinator.shared.deleteSynchronously(at: fileURL)
+        } else {
+            PersistenceWriteCoordinator.shared.enqueueDelete(at: fileURL)
         }
     }
 }

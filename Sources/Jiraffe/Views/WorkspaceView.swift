@@ -76,6 +76,7 @@ struct WorkspaceView: View {
             SettingsView(
                 activeConfig: viewModel.activeConfig,
                 onSaved: {
+                    ticketDetailStore.invalidateCredentialsCache()
                     Task {
                         await viewModel.reloadCredentialsAfterSettingsChange()
                         let knownTickets = viewModel.snapshot?.sections.flatMap(\.tickets) ?? []

@@ -28,8 +28,21 @@ public enum RichBlock: Sendable, Equatable, Identifiable, Codable {
 }
 
 public enum ADFParser {
+    private static let sharedDecoder = JSONDecoder()
+    private static let bareURLRegex = try! NSRegularExpression(
+        pattern: #"(`[^`]+`|\[[^\]]*\]\([^)]+\)|<https?://[^>]+>|https?://[^\s<>\)\]]+)"#
+    )
+
     public static func parseDocument(from jsonData: Data) -> [RichBlock] {
-        guard let root = try? JSONDecoder().decode(ADFNode.self, from: jsonData) else {
+        guard let root = try? sharedDecoder.decode(ADFNode.self, from: jsonData) else {
+            return []
+        }
+        return parseBlocks(from: root)
+    }
+
+    /// Parses an ADF document directly from an untyped JSON dictionary without re-serializing to `Data`.
+    public static func parseBlocks(from dictionary: [String: Any]) -> [RichBlock] {
+        guard let root = ADFNode(dictionary: dictionary) else {
             return []
         }
         return parseBlocks(from: root)
@@ -300,11 +313,8 @@ public enum ADFParser {
     /// inline code spans, and angle-bracket autolinks untouched.
     public static func linkifyBareURLs(_ markdown: String) -> String {
         guard markdown.contains("http://") || markdown.contains("https://") else { return markdown }
-        let pattern = #"(`[^`]+`|\[[^\]]*\]\([^)]+\)|<https?://[^>]+>|https?://[^\s<>\)\]]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return markdown }
-
         let nsText = markdown as NSString
-        let matches = regex.matches(in: markdown, range: NSRange(location: 0, length: nsText.length))
+        let matches = Self.bareURLRegex.matches(in: markdown, range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else { return markdown }
 
         var output = ""
@@ -356,6 +366,31 @@ struct ADFNode: Decodable, Sendable {
         let shortName: String?
         let url: String?
         let timestamp: String?
+
+        init?(dictionary: [String: Any]?) {
+            guard let dictionary else { return nil }
+            let levelVal: Int?
+            if let i = dictionary["level"] as? Int {
+                levelVal = i
+            } else if let n = dictionary["level"] as? NSNumber {
+                levelVal = n.intValue
+            } else {
+                levelVal = nil
+            }
+            self.level = levelVal
+            self.language = dictionary["language"] as? String
+            self.panelType = dictionary["panelType"] as? String
+            self.text = dictionary["text"] as? String
+            self.shortName = dictionary["shortName"] as? String
+            self.url = dictionary["url"] as? String
+            if let ts = dictionary["timestamp"] as? String {
+                self.timestamp = ts
+            } else if let n = dictionary["timestamp"] as? NSNumber {
+                self.timestamp = n.stringValue
+            } else {
+                self.timestamp = nil
+            }
+        }
     }
 
     let type: String
@@ -363,15 +398,43 @@ struct ADFNode: Decodable, Sendable {
     let attrs: Attrs?
     let marks: [ADFMark]?
     let content: [ADFNode]?
+
+    init?(dictionary: [String: Any]) {
+        guard let type = dictionary["type"] as? String else { return nil }
+        self.type = type
+        self.text = dictionary["text"] as? String
+        self.attrs = Attrs(dictionary: dictionary["attrs"] as? [String: Any])
+        if let rawMarks = dictionary["marks"] as? [[String: Any]] {
+            self.marks = rawMarks.compactMap(ADFMark.init(dictionary:))
+        } else {
+            self.marks = nil
+        }
+        if let rawContent = dictionary["content"] as? [[String: Any]] {
+            self.content = rawContent.compactMap(ADFNode.init(dictionary:))
+        } else {
+            self.content = nil
+        }
+    }
 }
 
 struct ADFMark: Decodable, Sendable {
     struct Attrs: Decodable, Sendable {
         let href: String?
+
+        init?(dictionary: [String: Any]?) {
+            guard let dictionary else { return nil }
+            self.href = dictionary["href"] as? String
+        }
     }
 
     let type: String
     let attrs: Attrs?
+
+    init?(dictionary: [String: Any]) {
+        guard let type = dictionary["type"] as? String else { return nil }
+        self.type = type
+        self.attrs = Attrs(dictionary: dictionary["attrs"] as? [String: Any])
+    }
 }
 
 public enum ADFBuilder {
@@ -581,15 +644,14 @@ public enum ADFBuilder {
         return String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
     }
 
+    private static let inlineTokenRegex = try! NSRegularExpression(
+        pattern: #"(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^\s)]+\)|https?://[^\s)]+)"#
+    )
+
     private static func parseInlineNodes(_ text: String) -> [[String: Any]] {
         // Tokenize inline code `...`, bold **...**, markdown links [label](url), and bare https:// URLs.
-        let pattern = #"(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^\s)]+\)|https?://[^\s)]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return [["type": "text", "text": text]]
-        }
-
         let nsText = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        let matches = Self.inlineTokenRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else {
             return [["type": "text", "text": text]]
         }

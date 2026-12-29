@@ -65,7 +65,6 @@ public final class BacklogViewModel {
         self.credentialProvider = credentialProvider
         self.persistenceStore = persistenceStore
         self.clientFactory = clientFactory
-        self.activeConfig = try? credentialProvider.resolve()
 
         if let cachedSnapshot = persistenceStore.loadBoardSnapshot() {
             self.snapshot = cachedSnapshot
@@ -395,7 +394,7 @@ public final class BacklogViewModel {
         defer { isLoading = false }
 
         do {
-            let config = try credentialProvider.resolve()
+            let config = try await credentialProvider.resolveAsync()
             self.activeConfig = config
             let client = clientFactory(config)
             async let snapshotTask = client.fetchBoardSnapshot()
@@ -425,6 +424,7 @@ public final class BacklogViewModel {
     }
 
     public func reloadCredentialsAfterSettingsChange() async {
+        activeConfig = nil
         hasInitializedExpansion = false
         hasRefreshedThisSession = false
         await refresh()
@@ -437,7 +437,7 @@ public final class BacklogViewModel {
     }
 
     public func fetchTransitions(for ticketKey: String) async throws -> [JiraTransition] {
-        let client = try resolvedClient()
+        let client = try await resolvedClient()
         let raw = try await client.fetchTransitions(issueKey: ticketKey)
         return raw.sorted { lhs, rhs in
             let lKey = Self.statusSortKey(lhs.toStatus)
@@ -455,7 +455,7 @@ public final class BacklogViewModel {
     ) async -> [String: DynamicFieldUpdatePayload] {
         guard !fields.isEmpty else { return [:] }
         do {
-            let client = try resolvedClient()
+            let client = try await resolvedClient()
             return try await client.fetchIssueTransitionPrefill(
                 issueKey: ticketKey,
                 fields: fields,
@@ -467,18 +467,18 @@ public final class BacklogViewModel {
     }
 
     public func searchAssignableUsers(query: String) async throws -> [Assignee] {
-        let client = try resolvedClient()
+        let client = try await resolvedClient()
         let projectKey = snapshot?.board.projectKey ?? "DEMO"
         return try await client.searchAssignableUsers(projectKey: projectKey, query: query, maxResults: 25)
     }
 
     public func searchLabels(query: String) async throws -> [String] {
-        let client = try resolvedClient()
+        let client = try await resolvedClient()
         return try await client.searchLabels(query: query)
     }
 
     public func searchRemoteIssues(query: String, maxResults: Int = 10) async throws -> [Ticket] {
-        let client = try resolvedClient()
+        let client = try await resolvedClient()
         return try await client.searchIssues(
             query: query,
             maxResults: maxResults,
@@ -558,7 +558,7 @@ public final class BacklogViewModel {
         fields: [String: DynamicFieldUpdatePayload],
         comment: String?
     ) async throws {
-        let client = try resolvedClient()
+        let client = try await resolvedClient()
         try await client.transitionIssue(
             key: ticketKey,
             transitionId: transition.id,
@@ -670,7 +670,7 @@ public final class BacklogViewModel {
         self.snapshot = updatedSnapshot
 
         do {
-            let client = try resolvedClient()
+            let client = try await resolvedClient()
             switch destSection.kind {
             case .sprint(let sprint):
                 try await client.moveIssueToSprint(key: key, sprintId: sprint.id)
@@ -717,12 +717,12 @@ public final class BacklogViewModel {
         errorMessage = nil
     }
 
-    private func resolvedClient() throws -> JiraClient {
+    private func resolvedClient() async throws -> JiraClient {
         let config: JiraConfig
         if let activeConfig {
             config = activeConfig
         } else {
-            config = try credentialProvider.resolve()
+            config = try await credentialProvider.resolveAsync()
             self.activeConfig = config
         }
         return clientFactory(config)
@@ -746,7 +746,7 @@ public final class BacklogViewModel {
         self.snapshot = updatedSnapshot
 
         do {
-            let client = try resolvedClient()
+            let client = try await resolvedClient()
             try await remoteUpdate(client, previousSnapshot.estimationFieldId)
             persistenceStore.saveBoardSnapshot(updatedSnapshot)
             return true

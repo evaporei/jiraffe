@@ -266,10 +266,40 @@ public enum StoryPointsFormatter {
         if points.rounded() == points {
             return String(Int(points))
         }
-        let formatted = String(format: "%.2f", points)
+        var formatted = String(format: "%.2f", points)
+        while formatted.last == "0" {
+            formatted.removeLast()
+        }
+        if formatted.last == "." {
+            formatted.removeLast()
+        }
         return formatted
-            .replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
+    }
+}
+
+/// Thread-safe, zero-allocation cached `yyyy-MM-dd` ISO date parser/formatter shared across views & models.
+public enum ISO8601DateOnlyFormatter {
+    private static let lock = NSLock()
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    public static func date(from isoDate: String) -> Date? {
+        lock.withLock { formatter.date(from: isoDate) }
+    }
+
+    public static func string(from date: Date) -> String {
+        lock.withLock { formatter.string(from: date) }
+    }
+
+    public static func displayString(from isoDate: String) -> String {
+        if let parsed = date(from: isoDate) {
+            return parsed.formatted(date: .abbreviated, time: .omitted)
+        }
+        return isoDate
     }
 }
 
@@ -299,10 +329,16 @@ public struct BacklogSection: Sendable, Equatable, Identifiable, Codable {
     public let kind: BacklogSectionKind
     public let tickets: [Ticket]
     public let isExternalSprint: Bool
+    public let pointsSummary: PointsSummary
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, tickets, isExternalSprint
+    }
 
     public init(kind: BacklogSectionKind, tickets: [Ticket], boardId: Int) {
         self.kind = kind
         self.tickets = tickets
+        self.pointsSummary = Self.computePointsSummary(for: tickets)
         switch kind {
         case .sprint(let sprint):
             self.id = "sprint-\(sprint.id)"
@@ -315,6 +351,15 @@ public struct BacklogSection: Sendable, Equatable, Identifiable, Codable {
             self.id = "backlog"
             self.isExternalSprint = false
         }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(BacklogSectionKind.self, forKey: .kind)
+        self.tickets = try c.decode([Ticket].self, forKey: .tickets)
+        self.isExternalSprint = try c.decode(Bool.self, forKey: .isExternalSprint)
+        self.pointsSummary = Self.computePointsSummary(for: self.tickets)
     }
 
     public var title: String {
@@ -342,7 +387,7 @@ public struct BacklogSection: Sendable, Equatable, Identifiable, Codable {
         return false
     }
 
-    public var pointsSummary: PointsSummary {
+    private static func computePointsSummary(for tickets: [Ticket]) -> PointsSummary {
         var todo = 0.0
         var inProgress = 0.0
         var done = 0.0

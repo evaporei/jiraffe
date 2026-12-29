@@ -387,6 +387,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
     public let pullRequests: [DevelopmentPullRequest]
     public let descriptionBlocks: [RichBlock]
     public let comments: [TicketComment]
+    public let commentsNewestFirst: [TicketComment]
     public let dynamicFields: [DynamicIssueField]
 
     public init(
@@ -428,6 +429,7 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.pullRequests = pullRequests
         self.descriptionBlocks = descriptionBlocks
         self.comments = comments
+        self.commentsNewestFirst = Self.sortCommentsNewestFirst(comments)
         self.dynamicFields = dynamicFields
     }
 
@@ -456,7 +458,9 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         self.linkedIssues = try c.decodeIfPresent([LinkedIssue].self, forKey: .linkedIssues) ?? []
         self.pullRequests = try c.decodeIfPresent([DevelopmentPullRequest].self, forKey: .pullRequests) ?? []
         self.descriptionBlocks = try c.decodeIfPresent([RichBlock].self, forKey: .descriptionBlocks) ?? []
-        self.comments = try c.decodeIfPresent([TicketComment].self, forKey: .comments) ?? []
+        let decodedComments = try c.decodeIfPresent([TicketComment].self, forKey: .comments) ?? []
+        self.comments = decodedComments
+        self.commentsNewestFirst = Self.sortCommentsNewestFirst(decodedComments)
         self.dynamicFields = try c.decodeIfPresent([DynamicIssueField].self, forKey: .dynamicFields) ?? []
     }
 
@@ -485,8 +489,9 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         dynamicFields.filter { !$0.hasValue }
     }
 
-    public var commentsNewestFirst: [TicketComment] {
-        comments.enumerated().sorted { lhs, rhs in
+    private static func sortCommentsNewestFirst(_ comments: [TicketComment]) -> [TicketComment] {
+        guard comments.count > 1 else { return comments }
+        return comments.enumerated().sorted { lhs, rhs in
             switch (lhs.element.created, rhs.element.created) {
             case let (l?, r?) where l != r:
                 return l > r

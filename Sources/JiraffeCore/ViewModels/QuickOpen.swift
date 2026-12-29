@@ -31,8 +31,11 @@ public struct JiraLinkTarget: Sendable, Equatable {
 }
 
 public enum TicketKeyParser {
-    private static let keyPattern = #"^[A-Za-z][A-Za-z0-9_]*-[0-9]+$"#
-    private static let commentFragmentPattern = #"^comment[-_]([A-Za-z0-9]+)$"#
+    private static let keyRegex = try! NSRegularExpression(pattern: #"^[A-Za-z][A-Za-z0-9_]*-[0-9]+$"#)
+    private static let commentFragmentRegex = try! NSRegularExpression(
+        pattern: #"^comment[-_]([A-Za-z0-9]+)$"#,
+        options: .caseInsensitive
+    )
 
     /// Extracts an explicit Jira issue key (e.g. `DEMO-10567`, `ENG-29009`, `DEVOPS-45`)
     /// from either a raw key string or a pasted Jira web URL.
@@ -155,18 +158,16 @@ public enum TicketKeyParser {
         if let rawFragment = fragment?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawFragment.isEmpty
         {
-            if let regex = try? NSRegularExpression(pattern: commentFragmentPattern, options: .caseInsensitive) {
-                let nsFragment = rawFragment as NSString
-                if let match = regex.firstMatch(
-                    in: rawFragment,
-                    range: NSRange(location: 0, length: nsFragment.length)
-                ),
-                   match.numberOfRanges >= 2
-                {
-                    let id = nsFragment.substring(with: match.range(at: 1))
-                    if !id.isEmpty {
-                        return id
-                    }
+            let nsFragment = rawFragment as NSString
+            if let match = Self.commentFragmentRegex.firstMatch(
+                in: rawFragment,
+                range: NSRange(location: 0, length: nsFragment.length)
+            ),
+               match.numberOfRanges >= 2
+            {
+                let id = nsFragment.substring(with: match.range(at: 1))
+                if !id.isEmpty {
+                    return id
                 }
             }
         }
@@ -175,6 +176,7 @@ public enum TicketKeyParser {
     }
 
     public static func isValidTicketKey(_ candidate: String) -> Bool {
-        candidate.range(of: keyPattern, options: .regularExpression) != nil
+        let range = NSRange(location: 0, length: (candidate as NSString).length)
+        return Self.keyRegex.firstMatch(in: candidate, range: range) != nil
     }
 }

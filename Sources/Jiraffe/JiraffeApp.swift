@@ -83,6 +83,7 @@ final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
+        PersistenceStore.flushPendingWrites()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

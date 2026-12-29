@@ -37,6 +37,9 @@ public protocol HTTPTransport: Sendable {
 }
 
 public final class URLSessionHTTPTransport: HTTPTransport {
+    /// Shared ephemeral transport enabling TCP/TLS session reuse and HTTP/2 connection multiplexing.
+    public static let shared = URLSessionHTTPTransport()
+
     private let session: URLSession
 
     public init(session: URLSession? = nil) {
@@ -47,6 +50,7 @@ public final class URLSessionHTTPTransport: HTTPTransport {
             configuration.urlCache = nil
             configuration.httpCookieStorage = nil
             configuration.httpShouldSetCookies = false
+            configuration.httpMaximumConnectionsPerHost = 6
             self.session = URLSession(configuration: configuration)
         }
     }
@@ -71,7 +75,7 @@ public struct JiraClient: Sendable {
     public let config: JiraConfig
     private let transport: any HTTPTransport
 
-    public init(config: JiraConfig, transport: any HTTPTransport = URLSessionHTTPTransport()) {
+    public init(config: JiraConfig, transport: any HTTPTransport = URLSessionHTTPTransport.shared) {
         self.config = config
         self.transport = transport
     }
@@ -86,6 +90,8 @@ public struct JiraClient: Sendable {
         let sprints = try await sprintsTask
 
         let orderedSprints = sortSprints(sprints)
+
+        async let backlogTask = fetchBacklogIssues(estimationFieldId: estimationFieldId)
 
         let sprintTicketsById: [Int: [Ticket]] = try await withThrowingTaskGroup(
             of: (Int, [Ticket]).self
@@ -107,7 +113,7 @@ public struct JiraClient: Sendable {
             return collected
         }
 
-        let backlogTickets = try await fetchBacklogIssues(estimationFieldId: estimationFieldId)
+        let backlogTickets = try await backlogTask
 
         var sections: [BacklogSection] = orderedSprints.map { sprint in
             BacklogSection(
@@ -136,6 +142,11 @@ public struct JiraClient: Sendable {
         key: String,
         estimationFieldId: String? = nil
     ) async throws -> TicketDetail {
+        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
+        async let dataTask = getRawData(
+            path: "/rest/api/3/issue/\(encodedKey)",
+            queryItems: [URLQueryItem(name: "expand", value: "editmeta")]
+        )
         let resolvedEstimationField: String
         if let estimationFieldId, !estimationFieldId.isEmpty {
             resolvedEstimationField = estimationFieldId
@@ -143,11 +154,7 @@ public struct JiraClient: Sendable {
             resolvedEstimationField = await fetchEstimationFieldId()
         }
 
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let data = try await getRawData(
-            path: "/rest/api/3/issue/\(encodedKey)",
-            queryItems: [URLQueryItem(name: "expand", value: "editmeta")]
-        )
+        let data = try await dataTask
         let detail = try Self.decodeTicketDetail(data: data, estimationFieldId: resolvedEstimationField)
 
         // Run best-effort enrichment in parallel:
@@ -234,7 +241,7 @@ public struct JiraClient: Sendable {
     }
 
     private func fetchAssigneesByKey(keys: [String]) async throws -> [String: Assignee] {
-        let validKeys = keys.filter { $0.range(of: #"^[A-Z][A-Z0-9_]*-\d+$"#, options: .regularExpression) != nil }
+        let validKeys = keys.filter { TicketKeyParser.isValidTicketKey($0) }
         guard !validKeys.isEmpty else { return [:] }
         let jql = "key in (\(validKeys.prefix(50).joined(separator: ",")))"
         let data = try await getRawData(
@@ -617,55 +624,61 @@ public struct JiraClient: Sendable {
         let uniqueIDs = Array(Set(issueIDs)).sorted()
         guard !uniqueIDs.isEmpty else { return [:] }
 
-        var result: [Int: TempoIssueSummary] = [:]
-        let chunkSize = 100
-        var offset = 0
-
-        while offset < uniqueIDs.count {
-            let end = min(offset + chunkSize, uniqueIDs.count)
-            let chunk = uniqueIDs[offset..<end]
-            let jql = "id in (\(chunk.map(String.init).joined(separator: ",")))"
-
-            let data = try await getRawData(
-                path: "/rest/api/3/search/jql",
-                queryItems: [
-                    URLQueryItem(name: "jql", value: jql),
-                    URLQueryItem(name: "maxResults", value: String(chunk.count)),
-                    URLQueryItem(name: "fields", value: "summary,issuetype,status")
-                ]
-            )
-
-            struct SearchResponseDTO: Decodable {
-                struct IssueItem: Decodable {
-                    struct Fields: Decodable {
-                        struct Named: Decodable { let name: String? }
-                        let summary: String?
-                        let issuetype: Named?
-                        let status: Named?
-                    }
-                    let id: String
-                    let key: String
-                    let fields: Fields
+        struct SearchResponseDTO: Decodable {
+            struct IssueItem: Decodable {
+                struct Fields: Decodable {
+                    struct Named: Decodable { let name: String? }
+                    let summary: String?
+                    let issuetype: Named?
+                    let status: Named?
                 }
-                let issues: [IssueItem]
+                let id: String
+                let key: String
+                let fields: Fields
             }
-
-            let decoded = try JSONDecoder().decode(SearchResponseDTO.self, from: data)
-            for item in decoded.issues {
-                guard let numericID = Int(item.id) else { continue }
-                result[numericID] = TempoIssueSummary(
-                    id: numericID,
-                    key: item.key,
-                    summary: item.fields.summary ?? item.key,
-                    issueTypeName: item.fields.issuetype?.name ?? "Task",
-                    statusName: item.fields.status?.name
-                )
-            }
-
-            offset = end
+            let issues: [IssueItem]
         }
 
-        return result
+        let chunkSize = 100
+        let chunks: [[Int]] = stride(from: 0, to: uniqueIDs.count, by: chunkSize).map { offset in
+            Array(uniqueIDs[offset..<min(offset + chunkSize, uniqueIDs.count)])
+        }
+
+        return try await withThrowingTaskGroup(of: [TempoIssueSummary].self) { group in
+            for chunk in chunks {
+                group.addTask {
+                    let jql = "id in (\(chunk.map(String.init).joined(separator: ",")))"
+                    let data = try await getRawData(
+                        path: "/rest/api/3/search/jql",
+                        queryItems: [
+                            URLQueryItem(name: "jql", value: jql),
+                            URLQueryItem(name: "maxResults", value: String(chunk.count)),
+                            URLQueryItem(name: "fields", value: "summary,issuetype,status")
+                        ]
+                    )
+                    let decoded = try JSONDecoder().decode(SearchResponseDTO.self, from: data)
+                    return decoded.issues.compactMap { item in
+                        guard let numericID = Int(item.id) else { return nil }
+                        return TempoIssueSummary(
+                            id: numericID,
+                            key: item.key,
+                            summary: item.fields.summary ?? item.key,
+                            issueTypeName: item.fields.issuetype?.name ?? "Task",
+                            statusName: item.fields.status?.name
+                        )
+                    }
+                }
+            }
+
+            var result: [Int: TempoIssueSummary] = [:]
+            result.reserveCapacity(uniqueIDs.count)
+            for try await items in group {
+                for item in items {
+                    result[item.id] = item
+                }
+            }
+            return result
+        }
     }
 
     /// Fetches Jira activity events (created issues, changelog edits/transitions, and comments)
@@ -999,26 +1012,75 @@ public struct JiraClient: Sendable {
 
     private func fetchPaginatedIssues(path: String, estimationFieldId: String) async throws -> [Ticket] {
         let fields = "summary,status,assignee,issuetype,priority,parent,\(estimationFieldId)"
-        var all: [Ticket] = []
-        var startAt = 0
         let pageSize = 100
 
-        while true {
-            let data = try await getRawData(
-                path: path,
-                queryItems: [
-                    URLQueryItem(name: "startAt", value: String(startAt)),
-                    URLQueryItem(name: "maxResults", value: String(pageSize)),
-                    URLQueryItem(name: "fields", value: fields)
-                ]
-            )
-            let page = try Self.decodeIssuePage(data: data, estimationFieldId: estimationFieldId)
-            all.append(contentsOf: page.tickets.filter { !$0.isSubtask })
+        let firstData = try await getRawData(
+            path: path,
+            queryItems: [
+                URLQueryItem(name: "startAt", value: "0"),
+                URLQueryItem(name: "maxResults", value: String(pageSize)),
+                URLQueryItem(name: "fields", value: fields)
+            ]
+        )
+        let firstPage = try Self.decodeIssuePage(data: firstData, estimationFieldId: estimationFieldId)
+        var all = firstPage.tickets.filter { !$0.isSubtask }
 
-            if page.rawCount == 0 || startAt + page.rawCount >= page.total {
-                break
+        guard firstPage.rawCount > 0, firstPage.rawCount < firstPage.total else {
+            return all
+        }
+
+        let step = firstPage.rawCount
+        let remainingOffsets = Array(stride(from: step, to: firstPage.total, by: step))
+        guard !remainingOffsets.isEmpty else { return all }
+
+        // Fetch remaining pages concurrently (bounded to 4 in-flight) and preserve Jira page ordering.
+        let maxConcurrentPages = 4
+        let pageResults: [Int: [Ticket]] = try await withThrowingTaskGroup(of: (Int, [Ticket]).self) { group in
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrentPages, remainingOffsets.count) {
+                let startAt = remainingOffsets[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let data = try await getRawData(
+                        path: path,
+                        queryItems: [
+                            URLQueryItem(name: "startAt", value: String(startAt)),
+                            URLQueryItem(name: "maxResults", value: String(pageSize)),
+                            URLQueryItem(name: "fields", value: fields)
+                        ]
+                    )
+                    let page = try Self.decodeIssuePage(data: data, estimationFieldId: estimationFieldId)
+                    return (startAt, page.tickets.filter { !$0.isSubtask })
+                }
             }
-            startAt += page.rawCount
+
+            var collected: [Int: [Ticket]] = [:]
+            for try await (offset, tickets) in group {
+                collected[offset] = tickets
+                if nextIndex < remainingOffsets.count {
+                    let startAt = remainingOffsets[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        let data = try await getRawData(
+                            path: path,
+                            queryItems: [
+                                URLQueryItem(name: "startAt", value: String(startAt)),
+                                URLQueryItem(name: "maxResults", value: String(pageSize)),
+                                URLQueryItem(name: "fields", value: fields)
+                            ]
+                        )
+                        let page = try Self.decodeIssuePage(data: data, estimationFieldId: estimationFieldId)
+                        return (startAt, page.tickets.filter { !$0.isSubtask })
+                    }
+                }
+            }
+            return collected
+        }
+
+        for offset in remainingOffsets {
+            if let tickets = pageResults[offset] {
+                all.append(contentsOf: tickets)
+            }
         }
         return all
     }
@@ -1550,10 +1612,8 @@ public struct JiraClient: Sendable {
             if let str = rawValue as? String, !str.isEmpty {
                 return .richText(str)
             }
-            if let dict = rawValue as? [String: Any],
-               let data = try? JSONSerialization.data(withJSONObject: dict)
-            {
-                let blocks = ADFParser.parseDocument(from: data)
+            if let dict = rawValue as? [String: Any] {
+                let blocks = ADFParser.parseBlocks(from: dict)
                 let md = ADFMarkdownSerializer.markdown(from: blocks)
                 return md.isEmpty ? nil : .richText(md)
             }
@@ -1659,10 +1719,8 @@ public struct JiraClient: Sendable {
         // 3. Dictionaries (ADF doc, User, Option / Cascading Select, TimeTracking, etc.)
         if let dict = rawValue as? [String: Any] {
             // Atlassian Document Format (ADF)
-            if (dict["type"] as? String) == "doc",
-               let adfData = try? JSONSerialization.data(withJSONObject: dict)
-            {
-                let blocks = ADFParser.parseDocument(from: adfData)
+            if (dict["type"] as? String) == "doc" {
+                let blocks = ADFParser.parseBlocks(from: dict)
                 return blocks.isEmpty ? nil : .richText(blocks)
             }
 
@@ -2290,26 +2348,51 @@ private struct DevStatusDetailDTO: Decodable {
 }
 
 public enum JiraDateParser {
+    private static let fractionalISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    private static let compactLock = NSLock()
+    private static let compactFractionalFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
+        return f
+    }()
+    private static let compactStandardFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        return f
+    }()
+
     public static func parse(_ string: String) -> Date? {
-        let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        if let date = try? fractionalStyle.parse(string) {
+        // Fast path for Jira REST v3 compact offsets like `2026-11-13T08:09:41.374-0600`.
+        let utf8 = string.utf8
+        if utf8.count >= 24 {
+            let idxMinus5 = utf8.index(utf8.endIndex, offsetBy: -5)
+            let sign = utf8[idxMinus5]
+            if sign == 43 || sign == 45 { // '+' or '-'
+                if let date = compactLock.withLock({
+                    compactFractionalFormatter.date(from: string)
+                        ?? compactStandardFormatter.date(from: string)
+                }) {
+                    return date
+                }
+            }
+        }
+
+        if let date = try? fractionalISOStyle.parse(string) {
             return date
         }
-        let standardStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
-        if let date = try? standardStyle.parse(string) {
+        if let date = try? standardISOStyle.parse(string) {
             return date
         }
 
-        // Jira REST v3 often returns compact offsets like `2026-11-13T08:09:41.374-0600`.
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSZ", "yyyy-MM-dd'T'HH:mm:ssZ"] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: string) {
-                return date
-            }
+        return compactLock.withLock {
+            compactFractionalFormatter.date(from: string)
+                ?? compactStandardFormatter.date(from: string)
         }
-        return nil
     }
 }

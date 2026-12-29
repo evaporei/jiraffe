@@ -36,7 +36,7 @@ public struct TempoClient: Sendable {
     public init(
         apiToken: String,
         baseURL: URL = TempoClient.defaultBaseURL,
-        transport: any HTTPTransport = URLSessionHTTPTransport()
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared
     ) {
         self.apiToken = apiToken
         self.baseURL = baseURL

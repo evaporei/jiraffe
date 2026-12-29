@@ -335,6 +335,7 @@ struct BacklogViewModelTests {
         )
 
         let dotEnv = tempDir.appendingPathComponent(".env")
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         try? "ATTLASIAN_API_KEY=test-key\n".write(to: dotEnv, atomically: true, encoding: .utf8)
         let provider = CredentialProvider(
             defaultDotEnvURL: dotEnv,
@@ -417,6 +418,7 @@ struct BacklogViewModelTests {
         )
 
         let dotEnv = tempDir.appendingPathComponent(".env")
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         try? "ATTLASIAN_API_KEY=test-key\n".write(to: dotEnv, atomically: true, encoding: .utf8)
         let provider = CredentialProvider(
             defaultDotEnvURL: dotEnv,

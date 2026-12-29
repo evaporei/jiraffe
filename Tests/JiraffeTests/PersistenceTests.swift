@@ -29,6 +29,7 @@ struct PersistenceTests {
         store1.openTicket(t1)
         store1.openTicket(t2)
         store1.select("ticket-DEMO-10567")
+        PersistenceStore.flushPendingWrites()
 
         let dirAttrs = try FileManager.default.attributesOfItem(atPath: tempDir.path)
         #expect((dirAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o700)
@@ -142,8 +143,87 @@ struct PersistenceTests {
 
         // Closing the tab evicts it from disk cache
         detailStore1.evict(key: "DEMO-10567")
+        persistence.flush()
 
         let detailStore2 = TicketDetailStore(persistenceStore: persistence)
         #expect(detailStore2.entries["DEMO-10567"] == nil)
+    }
+
+    @Test("Stores ticket cache in per-ticket files with 0600 permissions and migrates legacy tickets-cache.json")
+    @MainActor
+    func migratesLegacyTicketCacheAndWritesPerTicketFiles() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        // Seed a legacy monolithic tickets-cache.json
+        let legacyEntry = PersistedTicketCacheEntry(
+            key: "DEMO-42",
+            preview: Ticket(
+                id: "42",
+                key: "DEMO-42",
+                summary: "Legacy cached ticket",
+                issueTypeName: "Bug",
+                status: TicketStatus(name: "To Do", category: .todo)
+            ),
+            detail: nil
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let legacyData = try encoder.encode(["DEMO-42": legacyEntry])
+        try legacyData.write(to: tempDir.appendingPathComponent("tickets-cache.json"))
+
+        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+        let store = TicketDetailStore(persistenceStore: persistence)
+        #expect(store.existingEntry(for: "DEMO-42")?.preview?.summary == "Legacy cached ticket")
+
+        // Saving another ticket writes a per-ticket file under tickets/ with 0600 perms
+        store.seedPreview(
+            Ticket(
+                id: "99",
+                key: "DEMO-99",
+                summary: "Per-ticket file entry",
+                issueTypeName: "Story",
+                status: TicketStatus(name: "In Progress", category: .inProgress)
+            )
+        )
+        persistence.flush()
+
+        let perTicketPath = tempDir
+            .appendingPathComponent("tickets", isDirectory: true)
+            .appendingPathComponent("DEMO-99.json").path
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: perTicketPath)
+        #expect((fileAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+        let relaunched = TicketDetailStore(persistenceStore: persistence)
+        #expect(relaunched.existingEntry(for: "DEMO-42")?.preview?.summary == "Legacy cached ticket")
+        #expect(relaunched.existingEntry(for: "DEMO-99")?.preview?.summary == "Per-ticket file entry")
+    }
+
+    @Test("Direct ADF dictionary parser matches JSON Data parser output")
+    func directADFDictionaryParserMatchesDataParser() throws {
+        let markdown = """
+        # Heading
+
+        Paragraph with **bold**, `code`, and [link](https://example.com)
+
+        - Bullet one
+        - Bullet two
+
+        1. Step one
+        2. Step two
+
+        > Quoted line
+
+        ```swift
+        let x = 42
+        ```
+        """
+        let docDict = ADFBuilder.documentObject(from: markdown)
+        let jsonData = try JSONSerialization.data(withJSONObject: docDict)
+        let fromData = ADFParser.parseDocument(from: jsonData)
+        let fromDict = ADFParser.parseBlocks(from: docDict)
+        #expect(fromDict == fromData)
+        #expect(!fromDict.isEmpty)
     }
 }

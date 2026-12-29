@@ -20,6 +20,7 @@ public final class TempoViewModel {
     private let persistenceStore: PersistenceStore
     private let transport: any HTTPTransport
     private let demoMode: Bool
+    private var cachedConfig: JiraConfig?
     private var cachedUser: Assignee?
     private var cachedIssuesByID: [Int: TempoIssueSummary] = [:]
     private var weekCache: [String: TempoWeekSnapshot] = [:]
@@ -31,7 +32,7 @@ public final class TempoViewModel {
         initialDate: Date = Date(),
         credentialProvider: CredentialProvider = CredentialProvider(),
         persistenceStore: PersistenceStore = PersistenceStore(),
-        transport: any HTTPTransport = URLSessionHTTPTransport(),
+        transport: any HTTPTransport = URLSessionHTTPTransport.shared,
         demoSnapshot: TempoWeekSnapshot? = nil
     ) {
         self.weekStartDate = TempoWeekMath.monday(containing: initialDate)
@@ -229,10 +230,20 @@ public final class TempoViewModel {
 
     public func reloadAfterSettingsChange(knownTickets: [Ticket] = []) async {
         guard !demoMode else { return }
+        cachedConfig = nil
         cachedUser = nil
         weekCache.removeAll()
         serverActivityByWeek.removeAll()
         await refresh(knownTickets: knownTickets)
+    }
+
+    private func resolveConfig() async throws -> JiraConfig {
+        if let cachedConfig {
+            return cachedConfig
+        }
+        let resolved = try await credentialProvider.resolveAsync()
+        cachedConfig = resolved
+        return resolved
     }
 
     /// Returns deduplicated candidate issues (from cached Tempo worklogs, suggestions, and board tickets)
@@ -293,7 +304,7 @@ public final class TempoViewModel {
             }
         }
 
-        let config = try credentialProvider.resolve()
+        let config = try await resolveConfig()
         let jiraClient = JiraClient(config: config, transport: transport)
         let tickets = try await jiraClient.searchIssues(query: trimmed, maxResults: 12)
         return tickets.compactMap { ticket in
@@ -340,7 +351,7 @@ public final class TempoViewModel {
             return created
         }
 
-        let config = try credentialProvider.resolve()
+        let config = try await resolveConfig()
         guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
             isMissingTempoToken = true
             throw TempoClientError.missingToken
@@ -450,7 +461,7 @@ public final class TempoViewModel {
         insertWorklogIntoCache(optimistic)
 
         do {
-            let config = try credentialProvider.resolve()
+            let config = try await resolveConfig()
             guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
                 isMissingTempoToken = true
                 throw TempoClientError.missingToken
@@ -499,7 +510,7 @@ public final class TempoViewModel {
     /// Deletes a logged worklog from Tempo v4 and removes it from the calendar.
     public func deleteWorklog(_ worklog: TempoWorklog) async throws {
         if !demoMode {
-            let config = try credentialProvider.resolve()
+            let config = try await resolveConfig()
             guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
                 isMissingTempoToken = true
                 throw TempoClientError.missingToken
@@ -669,7 +680,7 @@ public final class TempoViewModel {
         }
 
         do {
-            let config = try credentialProvider.resolve()
+            let config = try await resolveConfig()
             guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
                 guard activeLoadID == loadID else { return }
                 isMissingTempoToken = true

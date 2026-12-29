@@ -233,6 +233,54 @@ public struct CredentialProvider: Sendable {
         tempoKeychain.readToken() != nil
     }
 
+    /// Resolves Jira & Tempo credentials off the caller's actor (avoiding Keychain IPC & `.env` reads on `@MainActor`).
+    public func resolveAsync() async throws -> JiraConfig {
+        let provider = self
+        return try await Task.detached(priority: .userInitiated) {
+            try provider.resolve()
+        }.value
+    }
+
+    /// Loads stored settings, Keychain presence flags, and active `.env` display path off `@MainActor`.
+    public func loadSettingsSnapshotAsync() async -> (
+        settings: StoredSettings,
+        hasKeychainToken: Bool,
+        hasTempoKeychainToken: Bool,
+        dotEnvPathDisplay: String
+    ) {
+        let provider = self
+        return await Task.detached(priority: .userInitiated) {
+            (
+                provider.loadSettings(),
+                provider.hasKeychainToken(),
+                provider.hasTempoKeychainToken(),
+                provider.activeDotEnvPathDisplay
+            )
+        }.value
+    }
+
+    public func saveSettingsAsync(
+        _ settings: StoredSettings,
+        apiTokenOverride: String?,
+        tempoTokenOverride: String? = nil
+    ) async throws {
+        let provider = self
+        try await Task.detached(priority: .userInitiated) {
+            try provider.saveSettings(
+                settings,
+                apiTokenOverride: apiTokenOverride,
+                tempoTokenOverride: tempoTokenOverride
+            )
+        }.value
+    }
+
+    public func clearOverridesAsync() async throws {
+        let provider = self
+        try await Task.detached(priority: .userInitiated) {
+            try provider.clearOverrides()
+        }.value
+    }
+
     public func resolve(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> JiraConfig {

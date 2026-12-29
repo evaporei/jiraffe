@@ -28,6 +28,7 @@ public final class TicketDetailStore {
 
     private var refreshedKeysThisSession: Set<String> = []
     private var hasFetchedCurrentUser = false
+    private var cachedConfig: JiraConfig?
     private let credentialProvider: CredentialProvider
     private let persistenceStore: PersistenceStore
     private let clientFactory: @Sendable (JiraConfig) -> JiraClient
@@ -55,16 +56,36 @@ public final class TicketDetailStore {
         if let existing = entries[key] {
             if existing.preview == nil, let preview {
                 existing.preview = preview
-                persistCache()
+                persistEntry(existing)
             }
             return existing
         }
         let created = TicketDetailEntry(key: key, preview: preview)
         entries[key] = created
         if preview != nil {
-            persistCache()
+            persistEntry(created)
         }
         return created
+    }
+
+    /// Non-mutating lookup safe for SwiftUI `body` evaluation (never mutates state or triggers disk I/O).
+    public func existingEntry(for key: String) -> TicketDetailEntry? {
+        entries[key]
+    }
+
+    public func invalidateCredentialsCache() {
+        cachedConfig = nil
+    }
+
+    private func resolvedClient() async throws -> JiraClient {
+        let config: JiraConfig
+        if let cachedConfig {
+            config = cachedConfig
+        } else {
+            config = try await credentialProvider.resolveAsync()
+            cachedConfig = config
+        }
+        return clientFactory(config)
     }
 
     public func seedPreview(_ ticket: Ticket) {
@@ -97,8 +118,7 @@ public final class TicketDetailStore {
         guard !hasFetchedCurrentUser else { return }
         hasFetchedCurrentUser = true
         do {
-            let config = try credentialProvider.resolve()
-            let client = clientFactory(config)
+            let client = try await resolvedClient()
             let me = try await client.fetchCurrentUser()
             currentUserAccountId = me.accountId
         } catch {
@@ -122,14 +142,13 @@ public final class TicketDetailStore {
         defer { item.isLoading = false }
 
         do {
-            let config = try credentialProvider.resolve()
-            let client = clientFactory(config)
+            let client = try await resolvedClient()
             item.detail = try await client.fetchTicketDetail(
                 key: key,
                 estimationFieldId: estimationFieldId
             )
             refreshedKeysThisSession.insert(key)
-            persistCache()
+            persistEntry(item)
         } catch {
             item.errorMessage = error.localizedDescription
         }
@@ -138,7 +157,8 @@ public final class TicketDetailStore {
     public func evict(key: String) {
         entries.removeValue(forKey: key)
         refreshedKeysThisSession.remove(key)
-        persistCache()
+        persistenceStore.deleteTicketEntry(key: key)
+        persistenceStore.removeLegacyTicketCacheIfPresent()
     }
 
     public func dismissError(for key: String) {
@@ -174,10 +194,9 @@ public final class TicketDetailStore {
         let parsedBlocks: [RichBlock]
         if trimmed.isEmpty {
             parsedBlocks = []
-        } else if let data = try? JSONSerialization.data(withJSONObject: ADFBuilder.documentObject(from: trimmed)) {
-            parsedBlocks = ADFParser.parseDocument(from: data)
         } else {
-            parsedBlocks = [.paragraph(id: "desc-0", markdown: trimmed)]
+            let blocks = ADFParser.parseBlocks(from: ADFBuilder.documentObject(from: trimmed))
+            parsedBlocks = blocks.isEmpty ? [.paragraph(id: "desc-0", markdown: trimmed)] : blocks
         }
 
         return await performOptimisticDetailUpdate(
@@ -201,10 +220,9 @@ public final class TicketDetailStore {
         let parsedBlocks: [RichBlock]
         if trimmed.isEmpty {
             parsedBlocks = []
-        } else if let data = try? JSONSerialization.data(withJSONObject: ADFBuilder.documentObject(from: trimmed)) {
-            parsedBlocks = ADFParser.parseDocument(from: data)
         } else {
-            parsedBlocks = [.paragraph(id: "\(fieldID)-0", markdown: trimmed)]
+            let blocks = ADFParser.parseBlocks(from: ADFBuilder.documentObject(from: trimmed))
+            parsedBlocks = blocks.isEmpty ? [.paragraph(id: "\(fieldID)-0", markdown: trimmed)] : blocks
         }
 
         return await performOptimisticDetailUpdate(
@@ -374,8 +392,7 @@ public final class TicketDetailStore {
         defer { item.isPostingComment = false }
 
         do {
-            let config = try credentialProvider.resolve()
-            let client = clientFactory(config)
+            let client = try await resolvedClient()
             let createdComment = try await client.addComment(issueKey: key, text: trimmed)
             if let existingDetail = item.detail {
                 var updatedComments = existingDetail.comments
@@ -384,7 +401,7 @@ public final class TicketDetailStore {
                     comments: updatedComments,
                     updated: createdComment.created ?? Date()
                 )
-                persistCache()
+                persistEntry(item)
             }
             return true
         } catch {
@@ -408,8 +425,7 @@ public final class TicketDetailStore {
         defer { item.updatingCommentIDs.remove(commentId) }
 
         do {
-            let config = try credentialProvider.resolve()
-            let client = clientFactory(config)
+            let client = try await resolvedClient()
             let updatedComment = try await client.updateComment(
                 issueKey: key,
                 commentId: commentId,
@@ -423,7 +439,7 @@ public final class TicketDetailStore {
                     comments: replacedComments,
                     updated: updatedComment.updated ?? Date()
                 )
-                persistCache()
+                persistEntry(item)
             }
             return true
         } catch {
@@ -481,10 +497,9 @@ public final class TicketDetailStore {
         }
 
         do {
-            let config = try credentialProvider.resolve()
-            let client = clientFactory(config)
+            let client = try await resolvedClient()
             try await remoteUpdate(client)
-            persistCache()
+            persistEntry(item)
             return true
         } catch {
             item.preview = previousPreview
@@ -523,7 +538,7 @@ public final class TicketDetailStore {
                 updated: Date()
             )
         }
-        persistCache()
+        persistEntry(item)
     }
 
     /// Keeps any open/cached ticket tab's Sprint inspector field in sync after a board drag-and-drop move.
@@ -535,19 +550,16 @@ public final class TicketDetailStore {
         }
         guard updatedFields != detail.dynamicFields else { return }
         item.detail = detail.updating(dynamicFields: updatedFields, updated: Date())
-        persistCache()
+        persistEntry(item)
     }
 
-    private func persistCache() {
-        var payload: [String: PersistedTicketCacheEntry] = [:]
-        payload.reserveCapacity(entries.count)
-        for (key, item) in entries {
-            payload[key] = PersistedTicketCacheEntry(
+    private func persistEntry(_ item: TicketDetailEntry) {
+        persistenceStore.saveTicketEntry(
+            PersistedTicketCacheEntry(
                 key: item.key,
                 preview: item.preview,
                 detail: item.detail
             )
-        }
-        persistenceStore.saveTicketCache(payload)
+        )
     }
 }
