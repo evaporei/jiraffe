@@ -93,6 +93,18 @@ final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor
+    private func isEditingText(in window: NSWindow?) -> Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if let textView = responder as? NSTextView {
+            return textView.isEditable
+        }
+        if let textField = responder as? NSTextField {
+            return textField.isEditable
+        }
+        return false
+    }
+
+    @MainActor
     private func installInputEventMonitor() {
         guard eventMonitor == nil else { return }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] event in
@@ -102,6 +114,21 @@ final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
                 if flags == .command, event.charactersIgnoringModifiers == "=" {
                     self?.onCommandEqualsZoomIn?()
                     return nil
+                }
+
+                // Handle `⌘←` / `⌘→` for Back/Forward navigation when not typing in an editable field
+                // and no modal sheet is presented (arrow keys include .numericPad / .function flags).
+                let primaryModifiers = flags.intersection([.command, .option, .control, .shift])
+                if primaryModifiers == .command, (event.keyCode == 123 || event.keyCode == 124) {
+                    let window = event.window ?? NSApp.keyWindow
+                    if window?.attachedSheet == nil, self?.isEditingText(in: window) == false {
+                        if event.keyCode == 123 {
+                            self?.onNavigateBack?()
+                        } else {
+                            self?.onNavigateForward?()
+                        }
+                        return nil
+                    }
                 }
             } else if event.type == .otherMouseDown {
                 // Support standard mouse side Back/Forward buttons (buttons 3 & 4).

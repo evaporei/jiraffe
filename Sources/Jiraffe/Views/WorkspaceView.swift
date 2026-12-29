@@ -35,7 +35,7 @@ struct WorkspaceView: View {
                         }
                         .disabled(!tabStore.canGoBack)
                         .help(
-                            tabStore.backTab.map { "Back to \($0.title) (⌘[)" } ?? "Back (⌘[)"
+                            tabStore.backTab.map { "Back to \($0.title) (⌘← / ⌘[)" } ?? "Back (⌘← / ⌘[)"
                         )
 
                         Button {
@@ -45,7 +45,7 @@ struct WorkspaceView: View {
                         }
                         .disabled(!tabStore.canGoForward)
                         .help(
-                            tabStore.forwardTab.map { "Forward to \($0.title) (⌘])" } ?? "Forward (⌘])"
+                            tabStore.forwardTab.map { "Forward to \($0.title) (⌘→ / ⌘])" } ?? "Forward (⌘→ / ⌘])"
                         )
                     }
                 }
