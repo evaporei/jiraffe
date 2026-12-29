@@ -73,6 +73,7 @@ struct TempoLogTimeSheet: View {
         self.knownTickets = knownTickets
         self.onLogged = onLogged
         _selectedIssue = State(initialValue: draft.preselectedIssue)
+        _cachedLocalCandidates = State(initialValue: viewModel.candidateIssues(knownTickets: knownTickets))
         _date = State(initialValue: draft.date)
         _startTimeSeconds = State(initialValue: draft.startTimeSeconds)
         _durationSeconds = State(initialValue: draft.durationSeconds)
@@ -248,6 +249,12 @@ struct TempoLogTimeSheet: View {
                         )
 
                         if !favs.isEmpty || !candidates.isEmpty {
+                            let headerCount = (favs.isEmpty ? 0 : 1) + (candidates.isEmpty ? 0 : 1)
+                            let rowCount = favs.count + candidates.count
+                            let dividerSpace: CGFloat = (!favs.isEmpty && !candidates.isEmpty) ? 9 : 0
+                            let estimatedHeight = CGFloat(rowCount) * 30 + CGFloat(headerCount) * 22 + dividerSpace + 10
+                            let listHeight = min(220, max(56, estimatedHeight))
+
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 2) {
                                     if !favs.isEmpty {
@@ -288,7 +295,7 @@ struct TempoLogTimeSheet: View {
                                 }
                                 .padding(4)
                             }
-                            .frame(maxHeight: 185)
+                            .frame(height: listHeight)
                             .background(
                                 Color(nsColor: .controlBackgroundColor),
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -463,6 +470,7 @@ struct TempoLogTimeSheet: View {
         }
         .padding(18)
         .frame(width: 470)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             cachedLocalCandidates = viewModel.candidateIssues(knownTickets: knownTickets)
             if selectedIssue == nil {
