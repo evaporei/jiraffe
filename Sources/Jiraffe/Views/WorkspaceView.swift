@@ -20,14 +20,14 @@ struct WorkspaceView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        ZStack {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
-                sidebar
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 320)
-            } detail: {
-                detailContent
-            }
-
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 320)
+        } detail: {
+            detailContent
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay {
             if showQuickOpen {
                 QuickOpenOverlay(
                     isPresented: $showQuickOpen,
@@ -46,30 +46,27 @@ struct WorkspaceView: View {
                     },
                     initialQuery: demoQuickOpenQuery
                 )
-                .zIndex(100)
                 .transition(.opacity)
             }
+        }
+        .overlay(alignment: .bottom) {
             if let toastMessage {
-                VStack {
-                    Spacer()
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text(toastMessage)
-                            .font(.callout.weight(.medium))
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 4)
-                    .padding(.bottom, 22)
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(toastMessage)
+                        .font(.callout.weight(.medium))
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 4)
+                .padding(.bottom, 22)
                 .allowsHitTesting(false)
-                .zIndex(200)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

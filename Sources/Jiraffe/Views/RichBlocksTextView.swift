@@ -94,15 +94,18 @@ private struct RichBlocksAppKitView: NSViewRepresentable {
         nsView: RichDocumentTextView,
         context: Context
     ) -> CGSize? {
-        let proposedWidth: CGFloat
-        if let width = proposal.width, width.isFinite, width > 1 {
-            proposedWidth = width
-        } else if nsView.bounds.width > 1 {
-            proposedWidth = nsView.bounds.width
-        } else {
-            proposedWidth = 560
+        if let width = proposal.width {
+            if width <= 1 {
+                // Allow SwiftUI to shrink this view freely when probing minimum column widths
+                // (e.g., NavigationSplitView sidebar toggle and window resizing).
+                return CGSize(width: 0, height: 1)
+            }
+            if width.isFinite {
+                return nsView.measuredSize(forWidth: width)
+            }
         }
-        return nsView.measuredSize(forWidth: proposedWidth)
+        let fallbackWidth = nsView.bounds.width > 1 ? nsView.bounds.width : 560
+        return nsView.measuredSize(forWidth: fallbackWidth)
     }
 
     private func applyContent(to textView: RichDocumentTextView, coordinator: Coordinator) {
