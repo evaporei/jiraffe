@@ -17,7 +17,10 @@ struct WorkspaceView: View {
     var demoQuickOpenQuery: String = ""
     var demoFindQuery: String? = nil
 
+    private static let maxWarmTicketTabs = 5
+
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var warmTicketKeys: [String] = []
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -91,6 +94,18 @@ struct WorkspaceView: View {
         .task {
             await viewModel.ensureConfigLoaded()
         }
+        .onAppear {
+            if case .ticket(let key) = tabStore.selectedTab?.kind {
+                touchWarmTicketTab(key)
+            }
+        }
+        .onChange(of: tabStore.tabs) { _, newTabs in
+            let openKeys = Set(newTabs.compactMap { tab -> String? in
+                if case .ticket(let key) = tab.kind { return key }
+                return nil
+            })
+            warmTicketKeys.removeAll { !openKeys.contains($0) }
+        }
         .onChange(of: viewModel.snapshot?.board) { _, newBoard in
             if let board = newBoard {
                 tabStore.syncPrimaryBoardTab(board: board)
@@ -101,6 +116,7 @@ struct WorkspaceView: View {
                   let tab = tabStore.tabs.first(where: { $0.id == newTabID }),
                   case .ticket(let key) = tab.kind
             else { return }
+            touchWarmTicketTab(key)
             let cached = ticketDetailStore.existingEntry(for: key)
             recordTicketView(
                 key: key,
@@ -204,83 +220,191 @@ struct WorkspaceView: View {
         .listStyle(.sidebar)
     }
 
+    private var activeTicketKey: String? {
+        if case .ticket(let key) = tabStore.selectedTab?.kind {
+            return key
+        }
+        return nil
+    }
+
+    private var mountedTicketKeys: [String] {
+        var keys = warmTicketKeys
+        if let active = activeTicketKey, !keys.contains(active) {
+            keys.append(active)
+        }
+        // Keep ForEach order stable across LRU touches so switching between warm tabs never
+        // reorders ZStack NSView siblings or resets ScrollView offsets.
+        return keys.sorted()
+    }
+
     @ViewBuilder
     private var detailContent: some View {
-        switch tabStore.selectedTab?.kind {
-        case .tempo:
-            TempoWeekView(
-                viewModel: tempoViewModel,
-                knownTickets: viewModel.allTickets,
-                baseURL: viewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL,
-                showSettingsSheet: $showSettingsSheet,
-                onOpenTicket: { issue in
-                    tabStore.openTicket(
-                        key: issue.key,
-                        summary: issue.summary,
-                        issueTypeName: issue.issueTypeName
-                    )
-                }
-            )
-        case .board:
-            BacklogView(
-                viewModel: viewModel,
-                ticketDetailStore: ticketDetailStore,
-                tabStore: tabStore,
-                showSettingsSheet: $showSettingsSheet,
-                focusSearchTrigger: boardSearchTrigger,
-                onOpenTicket: { ticket in
-                    openTicket(ticket)
-                }
-            )
-        case .ticket(let key):
-            TicketDetailView(
-                ticketKey: key,
-                detailStore: ticketDetailStore,
-                boardViewModel: viewModel,
-                estimationFieldId: viewModel.snapshot?.estimationFieldId,
-                browseURL: browseURL(forKey: key),
-                pendingCommentFocus: tabStore.pendingCommentFocus,
-                findTrigger: ticketFindTrigger,
-                findNextTrigger: ticketFindNextTrigger,
-                findPreviousTrigger: ticketFindPreviousTrigger,
-                demoInitialFindQuery: demoFindQuery,
-                onConsumeCommentFocus: {
-                    tabStore.clearPendingCommentFocus(for: key)
-                },
-                onOpenRelatedTicket: { relatedKey, relatedSummary, issueType, commentID in
-                    if relatedKey.caseInsensitiveCompare(key) == .orderedSame, let commentID {
-                        tabStore.focusComment(ticketKey: relatedKey, commentID: commentID)
-                    } else {
+        ZStack {
+            // Keep up to 5 recently visited open ticket tabs mounted so switching between
+            // heavy tickets (e.g. 50+ comments) is instant and preserves scroll position.
+            ForEach(mountedTicketKeys, id: \.self) { key in
+                let isActive = (activeTicketKey == key)
+                TicketDetailView(
+                    ticketKey: key,
+                    isActive: isActive,
+                    detailStore: ticketDetailStore,
+                    boardViewModel: viewModel,
+                    estimationFieldId: viewModel.snapshot?.estimationFieldId,
+                    browseURL: browseURL(forKey: key),
+                    pendingCommentFocus: isActive ? tabStore.pendingCommentFocus : nil,
+                    findTrigger: ticketFindTrigger,
+                    findNextTrigger: ticketFindNextTrigger,
+                    findPreviousTrigger: ticketFindPreviousTrigger,
+                    demoInitialFindQuery: isActive ? demoFindQuery : nil,
+                    onConsumeCommentFocus: {
+                        tabStore.clearPendingCommentFocus(for: key)
+                    },
+                    onOpenRelatedTicket: { relatedKey, relatedSummary, issueType, commentID in
+                        if relatedKey.caseInsensitiveCompare(key) == .orderedSame, let commentID {
+                            tabStore.focusComment(ticketKey: relatedKey, commentID: commentID)
+                        } else {
+                            tabStore.openTicket(
+                                key: relatedKey,
+                                summary: relatedSummary,
+                                issueTypeName: issueType,
+                                commentID: commentID
+                            )
+                        }
+                    },
+                    onDetailLoaded: { detail in
+                        tabStore.updateTicketTab(from: detail)
+                        recordTicketView(
+                            key: detail.key,
+                            issueId: Int(detail.id),
+                            summary: detail.summary,
+                            issueTypeName: detail.issueTypeName
+                        )
+                    },
+                    onCloseTab: {
+                        closeTicketKey(key)
+                    }
+                )
+                .opacity(isActive ? 1 : 0)
+                .allowsHitTesting(isActive)
+                .accessibilityHidden(!isActive)
+                .zIndex(isActive ? 1 : 0)
+            }
+
+            switch tabStore.selectedTab?.kind {
+            case .tempo:
+                TempoWeekView(
+                    viewModel: tempoViewModel,
+                    knownTickets: viewModel.allTickets,
+                    baseURL: viewModel.activeConfig?.baseURL ?? JiraConfig.defaultBaseURL,
+                    showSettingsSheet: $showSettingsSheet,
+                    onOpenTicket: { issue in
                         tabStore.openTicket(
-                            key: relatedKey,
-                            summary: relatedSummary,
-                            issueTypeName: issueType,
-                            commentID: commentID
+                            key: issue.key,
+                            summary: issue.summary,
+                            issueTypeName: issue.issueTypeName
                         )
                     }
-                },
-                onDetailLoaded: { detail in
-                    tabStore.updateTicketTab(from: detail)
-                    recordTicketView(
-                        key: detail.key,
-                        issueId: Int(detail.id),
-                        summary: detail.summary,
-                        issueTypeName: detail.issueTypeName
-                    )
-                },
-                onCloseTab: {
-                    tabStore.closeTab("ticket-\(key)")
-                    ticketDetailStore.evict(key: key)
-                }
-            )
-            .id(key)
-        case nil:
-            ContentUnavailableView(
-                "No Tab Selected",
-                systemImage: "sidebar.left",
-                description: Text("Select a tab from the sidebar.")
-            )
+                )
+                .zIndex(2)
+            case .board:
+                BacklogView(
+                    viewModel: viewModel,
+                    ticketDetailStore: ticketDetailStore,
+                    tabStore: tabStore,
+                    showSettingsSheet: $showSettingsSheet,
+                    focusSearchTrigger: boardSearchTrigger,
+                    onOpenTicket: { ticket in
+                        openTicket(ticket)
+                    }
+                )
+                .zIndex(2)
+            case .ticket(let key):
+                let currentEntry = ticketDetailStore.existingEntry(for: key)
+                let issueType = currentEntry?.detail?.issueTypeName ?? currentEntry?.preview?.issueTypeName ?? "Task"
+                let ticketURL = browseURL(forKey: key)
+                Color.clear
+                    .allowsHitTesting(false)
+                    .navigationTitle(key)
+                    .navigationSubtitle(issueType)
+                    .toolbar {
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            ZoomToolbarBadge()
+
+                            Button {
+                                copyTextToPasteboard(key)
+                            } label: {
+                                Label("Copy Key", systemImage: "doc.on.doc")
+                            }
+                            .help("Copy ticket key (\(key))")
+
+                            if let ticketURL, JiraConfig.isAllowedExternalURL(ticketURL) {
+                                Button {
+                                    NSWorkspace.shared.open(ticketURL)
+                                } label: {
+                                    Label("Open in Browser", systemImage: "safari")
+                                }
+                                .help("Open \(key) in Jira web")
+                            }
+
+                            Button {
+                                Task {
+                                    await ticketDetailStore.refresh(
+                                        key: key,
+                                        estimationFieldId: viewModel.snapshot?.estimationFieldId
+                                    )
+                                    if let loaded = ticketDetailStore.existingEntry(for: key)?.detail {
+                                        tabStore.updateTicketTab(from: loaded)
+                                        recordTicketView(
+                                            key: loaded.key,
+                                            issueId: Int(loaded.id),
+                                            summary: loaded.summary,
+                                            issueTypeName: loaded.issueTypeName
+                                        )
+                                    }
+                                }
+                            } label: {
+                                if currentEntry?.isLoading == true {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .frame(width: 16, height: 16)
+                                } else {
+                                    Label("Refresh", systemImage: "arrow.clockwise")
+                                }
+                            }
+                            .disabled(currentEntry?.isLoading == true)
+                            .help("Refresh ticket (⌘R)")
+
+                            Button {
+                                closeTicketKey(key)
+                            } label: {
+                                Label("Close Tab", systemImage: "xmark")
+                            }
+                            .help("Close tab (⌘W)")
+                        }
+                    }
+            case nil:
+                ContentUnavailableView(
+                    "No Tab Selected",
+                    systemImage: "sidebar.left",
+                    description: Text("Select a tab from the sidebar.")
+                )
+                .zIndex(2)
+            }
         }
+    }
+
+    private func touchWarmTicketTab(_ key: String) {
+        warmTicketKeys.removeAll { $0 == key }
+        warmTicketKeys.append(key)
+        if warmTicketKeys.count > Self.maxWarmTicketTabs {
+            warmTicketKeys.removeFirst(warmTicketKeys.count - Self.maxWarmTicketTabs)
+        }
+    }
+
+    private func closeTicketKey(_ key: String) {
+        warmTicketKeys.removeAll { $0 == key }
+        tabStore.closeTab("ticket-\(key)")
+        ticketDetailStore.evict(key: key)
     }
 
     private func recordTicketView(key: String, issueId: Int?, summary: String?, issueTypeName: String) {
@@ -308,9 +432,10 @@ struct WorkspaceView: View {
     }
 
     private func closeTicketTab(_ tab: SidebarTab) {
-        tabStore.closeTab(tab.id)
         if case .ticket(let key) = tab.kind {
-            ticketDetailStore.evict(key: key)
+            closeTicketKey(key)
+        } else {
+            tabStore.closeTab(tab.id)
         }
     }
 

@@ -165,7 +165,7 @@ private final class RichDocumentCache {
     private let cache = NSCache<NSNumber, Entry>()
 
     private init() {
-        cache.countLimit = 128
+        cache.countLimit = 512
     }
 
     func document(
@@ -209,6 +209,8 @@ private struct RichDocument {
 // MARK: - Custom TextKit 1 NSTextView
 
 private final class RichDocumentTextView: NSTextView {
+    private static var lastKnownWidth: CGFloat = 560
+
     private var decorations: [RichDocument.DecorationSpan] = []
     private var blockRanges: [String: NSRange] = [:]
     private var zoomScale: CGFloat = 1.0
@@ -221,7 +223,7 @@ private final class RichDocumentTextView: NSTextView {
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         let textContainer = NSTextContainer(
-            size: NSSize(width: 560, height: CGFloat.greatestFiniteMagnitude)
+            size: NSSize(width: Self.lastKnownWidth, height: CGFloat.greatestFiniteMagnitude)
         )
         textContainer.widthTracksTextView = false
         textContainer.lineFragmentPadding = 0
@@ -271,7 +273,9 @@ private final class RichDocumentTextView: NSTextView {
             setSelectedRange(previousSelection)
         }
 
-        if let textContainer {
+        // Only force eager layout when already mounted on screen (in-place update);
+        // on initial makeNSView, SwiftUI's sizeThatFits runs layout once at the true proposed width.
+        if window != nil, let textContainer {
             layoutManager?.ensureLayout(for: textContainer)
         }
         documentRevision &+= 1
@@ -301,6 +305,9 @@ private final class RichDocumentTextView: NSTextView {
         }
         let inset = textContainerInset
         let containerWidth = max(1, width - inset.width * 2)
+        if containerWidth > 100 {
+            Self.lastKnownWidth = containerWidth
+        }
         if abs(textContainer.containerSize.width - containerWidth) > 0.5 {
             textContainer.containerSize = NSSize(
                 width: containerWidth,

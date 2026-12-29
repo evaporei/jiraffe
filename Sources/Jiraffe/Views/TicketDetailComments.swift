@@ -2,15 +2,20 @@ import AppKit
 import JiraffeCore
 import SwiftUI
 
-// MARK: - Comments Section (LazyVStack + Isolated Composer & Row Editors)
+// MARK: - Comments Section (Progressive Batching + Isolated Composer & Row Editors)
 
 struct TicketCommentsSectionView: View {
+    private static let initialBatchSize = 10
+    private static let batchStepSize = 12
+
     let ticketKey: String
+    let isTabActive: Bool
     let hasLoadedDetail: Bool
     let comments: [TicketComment]
     let isPostingComment: Bool
     let updatingCommentIDs: Set<String>
     let highlightedCommentID: String?
+    let hasPendingCommentFocus: Bool
     let activeFindQuery: String
     let activeFindScrollTargetID: String?
     @Binding var activeInlineEditorCount: Int
@@ -20,14 +25,34 @@ struct TicketCommentsSectionView: View {
     let onUpdateComment: (String, String) async -> Bool
 
     @Environment(\.zoomMetrics) private var metrics
+    @State private var visibleCommentCount: Int = TicketCommentsSectionView.initialBatchSize
+
+    private struct BatchTaskKey: Equatable {
+        let isTabActive: Bool
+        let totalCount: Int
+        let forceShowAll: Bool
+    }
+
+    private var forceShowAll: Bool {
+        !activeFindQuery.isEmpty || highlightedCommentID != nil || hasPendingCommentFocus
+    }
 
     var body: some View {
-        let lastID = comments.last?.id
+        let effectiveCount = forceShowAll ? comments.count : min(comments.count, visibleCommentCount)
+        let displayedComments = effectiveCount < comments.count ? Array(comments.prefix(effectiveCount)) : comments
+        let remainingCount = max(0, comments.count - displayedComments.count)
+        let lastID = displayedComments.last?.id
+        let batchKey = BatchTaskKey(
+            isTabActive: isTabActive,
+            totalCount: comments.count,
+            forceShowAll: forceShowAll
+        )
+
         TicketDetailCard(title: "Comments (\(comments.count))", systemImage: "bubble.left.and.bubble.right") {
             VStack(alignment: .leading, spacing: metrics.pt(14)) {
                 TicketCommentComposerView(
                     isPostingComment: isPostingComment,
-                    isBlockedByInlineEditor: activeInlineEditorCount > 0,
+                    isBlockedByInlineEditor: !isTabActive || activeInlineEditorCount > 0,
                     onSubmit: onAddComment
                 )
 
@@ -41,13 +66,15 @@ struct TicketCommentsSectionView: View {
                 } else {
                     Divider()
 
-                    // Use VStack inside the clipped card so macOS ScrollView + NSViewRepresentable
-                    // (RichBlocksView) always measure and render every comment accurately.
+                    // Mount comments progressively in small batches inside a VStack so frame 1 stays
+                    // non-blocking without hitting macOS ScrollView + clipped LazyVStack height glitches.
+                    let rowShortcutsEnabled = isTabActive || activeInlineEditorCount == 0
                     VStack(alignment: .leading, spacing: metrics.pt(14)) {
-                        ForEach(comments) { comment in
+                        ForEach(displayedComments) { comment in
                             TicketCommentRowView(
                                 comment: comment,
                                 canEdit: canEditComment(comment),
+                                canSubmitShortcuts: rowShortcutsEnabled,
                                 isSaving: updatingCommentIDs.contains(comment.id),
                                 isAnchorHighlighted: highlightedCommentID == comment.id,
                                 isFindHighlighted: activeFindScrollTargetID == "comment-\(comment.id)",
@@ -64,8 +91,32 @@ struct TicketCommentsSectionView: View {
                                 Divider()
                             }
                         }
+
+                        if remainingCount > 0 {
+                            HStack(spacing: metrics.pt(8)) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Loading \(remainingCount) more \(remainingCount == 1 ? "comment" : "comments")…")
+                                    .font(metrics.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.top, metrics.pt(4))
+                        }
                     }
                 }
+            }
+        }
+        .task(id: batchKey) {
+            if forceShowAll {
+                visibleCommentCount = comments.count
+                return
+            }
+            guard isTabActive, visibleCommentCount < comments.count else { return }
+            while visibleCommentCount < comments.count {
+                try? await Task.sleep(for: .milliseconds(35))
+                guard !Task.isCancelled else { return }
+                visibleCommentCount = min(comments.count, visibleCommentCount + Self.batchStepSize)
             }
         }
     }
@@ -172,6 +223,7 @@ private struct TicketCommentComposerView: View {
 private struct TicketCommentRowView: View {
     let comment: TicketComment
     let canEdit: Bool
+    let canSubmitShortcuts: Bool
     let isSaving: Bool
     let isAnchorHighlighted: Bool
     let isFindHighlighted: Bool
@@ -230,7 +282,9 @@ private struct TicketCommentRowView: View {
             }
 
             if isEditing {
-                let canSave = !editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
+                let canSave = !editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !isSaving
+                    && canSubmitShortcuts
 
                 VStack(alignment: .leading, spacing: metrics.pt(8)) {
                     TextEditor(text: $editingText)

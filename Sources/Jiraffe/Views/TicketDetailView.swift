@@ -4,6 +4,7 @@ import SwiftUI
 
 struct TicketDetailView: View {
     let ticketKey: String
+    var isActive: Bool = true
     @Bindable var detailStore: TicketDetailStore
     @Bindable var boardViewModel: BacklogViewModel
     let estimationFieldId: String?
@@ -125,15 +126,21 @@ struct TicketDetailView: View {
                         attemptPendingCommentScroll(using: scrollProxy)
                     }
                 }
+                .onChange(of: isActive) { _, active in
+                    if !active {
+                        isFindFieldFocused = false
+                    }
+                }
                 .onChange(of: findTrigger) { _, _ in
+                    guard isActive else { return }
                     openFindBar()
                 }
                 .onChange(of: findNextTrigger) { _, _ in
-                    guard isFindBarVisible else { return }
+                    guard isActive, isFindBarVisible else { return }
                     stepFindMatch(delta: 1, scrollProxy: scrollProxy)
                 }
                 .onChange(of: findPreviousTrigger) { _, _ in
-                    guard isFindBarVisible else { return }
+                    guard isActive, isFindBarVisible else { return }
                     stepFindMatch(delta: -1, scrollProxy: scrollProxy)
                 }
                 .task(id: findKey) {
@@ -157,53 +164,6 @@ struct TicketDetailView: View {
         .onDisappear {
             highlightClearTask?.cancel()
             highlightClearTask = nil
-        }
-        .navigationTitle(ticketKey)
-        .navigationSubtitle(issueTypeName)
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ZoomToolbarBadge()
-
-                Button {
-                    copyTextToPasteboard(ticketKey)
-                } label: {
-                    Label("Copy Key", systemImage: "doc.on.doc")
-                }
-                .help("Copy ticket key (\(ticketKey))")
-
-                if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                    Button {
-                        NSWorkspace.shared.open(browseURL)
-                    } label: {
-                        Label("Open in Browser", systemImage: "safari")
-                    }
-                    .help("Open \(ticketKey) in Jira web")
-                }
-
-                Button {
-                    Task {
-                        await detailStore.refresh(key: ticketKey, estimationFieldId: estimationFieldId)
-                        if let loaded = detailStore.existingEntry(for: ticketKey)?.detail {
-                            onDetailLoaded(loaded)
-                        }
-                    }
-                } label: {
-                    if currentEntry?.isLoading == true {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(width: 16, height: 16)
-                    } else {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                }
-                .disabled(currentEntry?.isLoading == true)
-                .help("Refresh ticket (⌘R)")
-
-                Button(action: onCloseTab) {
-                    Label("Close Tab", systemImage: "xmark")
-                }
-                .help("Close tab (⌘W)")
-            }
         }
         .task(id: ticketKey) {
             await detailStore.loadIfNeeded(key: ticketKey, estimationFieldId: estimationFieldId)
@@ -315,6 +275,7 @@ struct TicketDetailView: View {
                 isLoadingInitial: (currentEntry?.isLoading == true) && detail == nil,
                 isEditable: detail != nil,
                 isSaving: updatingFields.contains("description"),
+                canSubmitShortcuts: isActive || activeInlineEditorCount == 0,
                 highlightQuery: activeFindQuery,
                 blockIDPrefix: "desc",
                 activeScrollTargetID: activeFindScrollTargetID,
@@ -338,6 +299,7 @@ struct TicketDetailView: View {
                             isLoadingInitial: false,
                             isEditable: true,
                             isSaving: updatingFields.contains(field.id),
+                            canSubmitShortcuts: isActive || activeInlineEditorCount == 0,
                             highlightQuery: activeFindQuery,
                             blockIDPrefix: "rf-\(field.id)",
                             activeScrollTargetID: activeFindScrollTargetID,
@@ -405,14 +367,16 @@ struct TicketDetailView: View {
                 )
             }
 
-            // Comments (lazy-loaded, isolated composer & per-row edit state)
+            // Comments (progressively batched inside VStack, isolated composer & per-row edit state)
             TicketCommentsSectionView(
                 ticketKey: ticketKey,
+                isTabActive: isActive,
                 hasLoadedDetail: detail != nil,
                 comments: detail?.commentsNewestFirst ?? [],
                 isPostingComment: currentEntry?.isPostingComment == true,
                 updatingCommentIDs: currentEntry?.updatingCommentIDs ?? [],
                 highlightedCommentID: highlightedCommentID,
+                hasPendingCommentFocus: pendingCommentFocus?.ticketKey.caseInsensitiveCompare(ticketKey) == .orderedSame,
                 activeFindQuery: activeFindQuery,
                 activeFindScrollTargetID: activeFindScrollTargetID,
                 activeInlineEditorCount: $activeInlineEditorCount,
@@ -479,6 +443,9 @@ struct TicketDetailView: View {
            comments.contains(where: { $0.id == request.commentID })
         {
             let targetID = request.commentID
+            // Set highlight immediately before consuming focus so TicketCommentsSectionView keeps
+            // forceShowAll = true and mounts the target comment before scrollProxy.scrollTo runs.
+            highlightedCommentID = targetID
             onConsumeCommentFocus()
 
             highlightClearTask?.cancel()
@@ -488,7 +455,6 @@ struct TicketDetailView: View {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     scrollProxy.scrollTo("comment-\(targetID)", anchor: .center)
                 }
-                highlightedCommentID = targetID
                 try? await Task.sleep(for: .seconds(2.6))
                 guard !Task.isCancelled else { return }
                 if highlightedCommentID == targetID {
