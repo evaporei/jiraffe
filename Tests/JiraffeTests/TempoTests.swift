@@ -1113,6 +1113,145 @@ struct TempoTests {
         #expect(cached.timeSpentSeconds == 5400)
     }
 
+    @Test("TempoViewModel.duplicateWorklog clones a logged worklog via POST and places it side-by-side")
+    @MainActor
+    func duplicateWorklogClonesIntoSameSlot() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tempo-dup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let envURL = tempDir.appendingPathComponent(".env")
+        try """
+        JIRA_BASE_URL=https://demo.atlassian.net
+        JIRA_EMAIL=dev@example.com
+        JIRA_BOARD_ID=42
+        ATTLASIAN_API_KEY=jira-key
+        TEMPO_API_TOKEN=tempo-key
+        """.write(to: envURL, atomically: true, encoding: .utf8)
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: envURL,
+            keychain: InMemoryTempoKeychain(),
+            tempoKeychain: InMemoryTempoKeychain(),
+            defaultsSuiteName: "com.jiraffe.tests.tempo.dup.\(UUID().uuidString)"
+        )
+
+        let calendar = TempoWeekMath.isoCalendar
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12)))
+
+        let transport = MockTempoTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/myself" {
+                return (#"{"accountId": "acc-42", "displayName": "Ada Leafelace"}"#, 200)
+            }
+            if url.path == "/4/worklogs/user/acc-42" {
+                return (
+                    """
+                    {
+                      "metadata": {},
+                      "results": [
+                        {
+                          "tempoWorklogId": 901,
+                          "issue": { "id": 1001 },
+                          "timeSpentSeconds": 3600,
+                          "startDate": "2026-12-28",
+                          "startTime": "09:30:00",
+                          "description": "Development"
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/user-schedule/acc-42" {
+                return (
+                    """
+                    {
+                      "results": [
+                        { "date": "2026-12-28", "requiredSeconds": 28800, "type": "WORKING_DAY" }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/rest/api/3/search/jql" {
+                let query = url.query?.removingPercentEncoding ?? ""
+                if query.contains("expand=changelog") {
+                    return (#"{"issues": []}"#, 200)
+                }
+                return (
+                    """
+                    {
+                      "issues": [
+                        {
+                          "id": "1001",
+                          "key": "DEMO-101",
+                          "fields": {
+                            "summary": "Core feature",
+                            "issuetype": { "name": "Story" },
+                            "status": { "name": "In Progress" }
+                          }
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/worklogs", request.httpMethod == "POST" {
+                let body = try #require(request.httpBody)
+                let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                #expect(payload["issueId"] as? Int == 1001)
+                #expect(payload["startDate"] as? String == "2026-12-28")
+                #expect(payload["startTime"] as? String == "09:30:00")
+                #expect(payload["timeSpentSeconds"] as? Int == 3600)
+                #expect(payload["description"] as? String == "Development")
+                return (
+                    """
+                    {
+                      "tempoWorklogId": 902,
+                      "issue": { "id": 1001 },
+                      "timeSpentSeconds": 3600,
+                      "billableSeconds": 3600,
+                      "startDate": "2026-12-28",
+                      "startTime": "09:30:00",
+                      "description": "Development"
+                    }
+                    """,
+                    200
+                )
+            }
+            return ("{}", 404)
+        }
+
+        let vm = TempoViewModel(
+            initialDate: monday,
+            credentialProvider: provider,
+            persistenceStore: .disabled,
+            transport: transport
+        )
+        await vm.refresh()
+
+        let original = try #require(vm.displayDays[0].worklogs.first)
+        let cloned = try await vm.duplicateWorklog(original)
+
+        #expect(cloned.id == 902)
+        #expect(cloned.issueId == 1001)
+        #expect(cloned.displayKey == "DEMO-101")
+        #expect(cloned.startDate == "2026-12-28")
+        #expect(cloned.startTimeSeconds == 9 * 3600 + 30 * 60)
+        #expect(cloned.timeSpentSeconds == 3600)
+        #expect(cloned.description == "Development")
+        #expect(vm.displayDays[0].worklogs.count == 2)
+        #expect(vm.displayDays[0].loggedSeconds == 7200)
+        let layout = vm.positionedEntries(forDayKey: "2026-12-28")
+        #expect(layout.count == 2)
+        #expect(layout.allSatisfy { $0.columnCount == 2 })
+    }
+
     @Test("Filters @company calendar events, links Jira ticket keys, and suppresses logged meetings")
     func companyCalendarFilteringAndSuggestions() throws {
         let cal = TempoWeekMath.isoCalendar

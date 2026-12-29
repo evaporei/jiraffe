@@ -182,6 +182,7 @@ struct TempoWorklogCardView: View {
     let onOpenTicket: (TempoIssueSummary) -> Void
     let onToggleFavorite: () -> Void
     let onEdit: () -> Void
+    let onCopy: () -> Void
     let onDelete: () -> Void
     let onMoveDragChanged: (CGPoint, CGPoint) -> Void
     let onMoveDragEnded: () -> Void
@@ -328,6 +329,10 @@ struct TempoWorklogCardView: View {
                     isPopoverPresented = false
                     onEdit()
                 }
+                Button("Duplicate Worklog") {
+                    isPopoverPresented = false
+                    onCopy()
+                }
                 Divider()
             }
             if let issue = worklog.issue {
@@ -392,7 +397,7 @@ struct TempoWorklogCardView: View {
             }
 
             Divider()
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if canEdit {
                     Button {
                         isPopoverPresented = false
@@ -402,6 +407,16 @@ struct TempoWorklogCardView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+
+                    Button {
+                        isPopoverPresented = false
+                        onCopy()
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Duplicate worklog so you can drag it elsewhere")
                 }
 
                 if let issue = worklog.issue {
@@ -439,7 +454,7 @@ struct TempoWorklogCardView: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 360)
     }
 }
 

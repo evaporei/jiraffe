@@ -580,6 +580,12 @@ struct TempoWeekView: View {
                                                 editingWorklog: worklog
                                             )
                                         },
+                                        onCopyWorklog: { worklog in
+                                            selectedEntryID = nil
+                                            runWorklogMutation {
+                                                _ = try await viewModel.duplicateWorklog(worklog)
+                                            }
+                                        },
                                         onResizeWorklog: { worklog, newStart, newDuration in
                                             runWorklogMutation {
                                                 _ = try await viewModel.updateWorklog(

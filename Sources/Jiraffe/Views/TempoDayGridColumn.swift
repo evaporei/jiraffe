@@ -32,6 +32,7 @@ struct TempoDayGridColumn: View {
     let onLogSuggestion: (TempoSuggestion) -> Void
     let onDeleteWorklog: (TempoWorklog) -> Void
     let onEditWorklog: (TempoWorklog) -> Void
+    let onCopyWorklog: (TempoWorklog) -> Void
     let onResizeWorklog: (TempoWorklog, Int, Int) -> Void
     let onMoveDragChanged: (TempoWorklog, CGPoint, CGPoint) -> Void
     let onMoveDragEnded: () -> Void
@@ -142,6 +143,7 @@ struct TempoDayGridColumn: View {
                                 }
                             },
                             onEdit: { onEditWorklog(worklog) },
+                            onCopy: { onCopyWorklog(worklog) },
                             onDelete: { onDeleteWorklog(worklog) },
                             onMoveDragChanged: { startLoc, currLoc in
                                 onMoveDragChanged(worklog, startLoc, currLoc)

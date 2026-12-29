@@ -431,6 +431,70 @@ public final class TempoViewModel {
         return enriched
     }
 
+    /// Clones an existing Tempo worklog on the same day, start time, duration, issue, and description
+    /// so the user can immediately drag the duplicate to another slot or day.
+    @discardableResult
+    public func duplicateWorklog(_ existing: TempoWorklog) async throws -> TempoWorklog {
+        let clampedDuration = max(60, existing.timeSpentSeconds)
+        let clampedStart = max(0, min(86_340, existing.startTimeSeconds))
+        let trimmedDesc = existing.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDesc = (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
+
+        if demoMode {
+            var nextID = Int.random(in: 100_000...999_999)
+            while nextID == existing.id {
+                nextID = Int.random(in: 100_000...999_999)
+            }
+            let created = TempoWorklog(
+                id: nextID,
+                issueId: existing.issueId,
+                issue: existing.issue,
+                startDate: existing.startDate,
+                startTimeSeconds: clampedStart,
+                timeSpentSeconds: clampedDuration,
+                billableSeconds: clampedDuration,
+                description: normalizedDesc
+            )
+            insertWorklogIntoCache(created)
+            return created
+        }
+
+        let config = try await resolveConfig()
+        guard let tempoToken = config.tempoApiToken, !tempoToken.isEmpty else {
+            isMissingTempoToken = true
+            throw TempoClientError.missingToken
+        }
+
+        let jiraClient = JiraClient(config: config, transport: transport)
+        let tempoClient = TempoClient(apiToken: tempoToken, transport: transport)
+
+        let user: Assignee
+        if let cachedUser {
+            user = cachedUser
+        } else {
+            let fetchedUser = try await jiraClient.fetchCurrentUser()
+            self.cachedUser = fetchedUser
+            user = fetchedUser
+        }
+
+        guard let accountId = user.accountId, !accountId.isEmpty else {
+            throw TempoClientError.decodingError("Current Jira user does not have an accountId.")
+        }
+
+        let rawCreated = try await tempoClient.createWorklog(
+            authorAccountId: accountId,
+            issueId: existing.issueId,
+            startDate: existing.startDate,
+            startTimeSeconds: clampedStart,
+            timeSpentSeconds: clampedDuration,
+            description: normalizedDesc
+        )
+        let resolvedIssue = existing.issue ?? cachedIssuesByID[rawCreated.issueId]
+        let enriched = rawCreated.withIssue(resolvedIssue)
+        insertWorklogIntoCache(enriched)
+        return enriched
+    }
+
     private func resolveNumericIssue(
         _ issue: TempoIssueSummary,
         using jiraClient: JiraClient
