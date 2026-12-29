@@ -64,7 +64,7 @@ struct StatusEditorPopover: View {
     }
 
     private var transitionList: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 2) {
             ForEach(transitions) { transition in
                 let isCurrent = transition.toStatus.name.caseInsensitiveCompare(currentStatusName) == .orderedSame
                 PopoverOptionRow(isSelected: isCurrent) {
@@ -257,19 +257,22 @@ struct AssigneeEditorPopover: View {
         }
     }
 
-    private var uniqueRemoteUsers: [Assignee] {
-        let existingIDs = Set(filteredBoardAssignees.map(\.filterID))
+    private func computeUniqueRemoteUsers(excluding boardMatches: [Assignee]) -> [Assignee] {
+        let existingIDs = Set(boardMatches.map(\.filterID))
         return remoteUsers.filter { !existingIDs.contains($0.filterID) }
     }
 
     var body: some View {
+        let boardMatches = filteredBoardAssignees
+        let remoteMatches = computeUniqueRemoteUsers(excluding: boardMatches)
+
         VStack(alignment: .leading, spacing: 8) {
             TextField("Search people…", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($isSearchFocused)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     if trimmedQuery.isEmpty || "unassigned".localizedCaseInsensitiveContains(trimmedQuery) {
                         PopoverOptionRow(isSelected: currentAssignee == nil) {
                             HStack(spacing: 8) {
@@ -286,9 +289,9 @@ struct AssigneeEditorPopover: View {
                         }
                     }
 
-                    if !filteredBoardAssignees.isEmpty {
+                    if !boardMatches.isEmpty {
                         sectionHeader("Board Team")
-                        ForEach(filteredBoardAssignees, id: \.filterID) { person in
+                        ForEach(boardMatches, id: \.filterID) { person in
                             assigneeRow(person)
                         }
                     }
@@ -304,9 +307,9 @@ struct AssigneeEditorPopover: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
-                        } else if !uniqueRemoteUsers.isEmpty {
+                        } else if !remoteMatches.isEmpty {
                             sectionHeader("All Assignable Users")
-                            ForEach(uniqueRemoteUsers, id: \.filterID) { person in
+                            ForEach(remoteMatches, id: \.filterID) { person in
                                 assigneeRow(person)
                             }
                         } else if let searchError {
@@ -315,7 +318,7 @@ struct AssigneeEditorPopover: View {
                                 .foregroundStyle(.red)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                        } else if filteredBoardAssignees.isEmpty {
+                        } else if boardMatches.isEmpty {
                             Text("No matching users")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -339,13 +342,14 @@ struct AssigneeEditorPopover: View {
                 isSearchingRemote = false
                 return
             }
-            isSearchingRemote = true
             searchError = nil
             do {
                 try await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled else { return }
+                isSearchingRemote = true
                 remoteUsers = try await searchRemoteUsers(trimmedQuery)
             } catch is CancellationError {
+                isSearchingRemote = false
                 return
             } catch {
                 searchError = error.localizedDescription

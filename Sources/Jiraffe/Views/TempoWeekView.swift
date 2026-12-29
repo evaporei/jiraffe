@@ -2,7 +2,12 @@ import AppKit
 import JiraffeCore
 import SwiftUI
 
-private struct ActiveWorklogMoveDrag {
+enum TempoStyle {
+    static let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
+}
+
+private struct ActiveWorklogMoveDrag: Equatable {
+    let worklogID: Int
     let worklog: TempoWorklog
     let sourceDayIndex: Int
     let grabOffsetY: CGFloat
@@ -17,7 +22,7 @@ struct TempoWeekView: View {
     @Binding var showSettingsSheet: Bool
     let onOpenTicket: (TempoIssueSummary) -> Void
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @State private var selectedEntryID: String?
     @State private var logTimeDraft: TempoLogTimeDraft?
     @State private var activeMoveDrag: ActiveWorklogMoveDrag?
@@ -25,10 +30,6 @@ struct TempoWeekView: View {
     @State private var hasAutoScrolled = false
 
     private static let weekGridCoordinateSpace = "tempo-week-grid"
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
 
     private var hourHeight: CGFloat {
         metrics.pt(68)
@@ -38,17 +39,15 @@ struct TempoWeekView: View {
         metrics.pt(56)
     }
 
-    private var todayKey: String {
-        TempoWeekMath.dateKey(for: Date())
-    }
-
     private var tempoWebURL: URL? {
-        JiraConfig(baseURL: baseURL, apiToken: "").tempoWebURL
+        baseURL.appendingPathComponent("plugins/servlet/ac/io.tempo.jira/tempo-app")
     }
 
     var body: some View {
+        let todayKey = TempoWeekMath.dateKey(for: Date())
+
         VStack(spacing: 0) {
-            headerBar
+            headerBar(todayKey: todayKey)
 
             Divider()
 
@@ -60,11 +59,11 @@ struct TempoWeekView: View {
                 Divider()
             }
 
-            dayHeaderStrip
+            dayHeaderStrip(todayKey: todayKey)
 
             Divider()
 
-            calendarScrollGrid
+            calendarScrollGrid(todayKey: todayKey)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Tempo")
@@ -116,7 +115,7 @@ struct TempoWeekView: View {
 
     // MARK: - Header Bar
 
-    private var headerBar: some View {
+    private func headerBar(todayKey: String) -> some View {
         HStack(spacing: metrics.pt(14)) {
             if let user = viewModel.snapshot?.user {
                 HStack(spacing: metrics.pt(8)) {
@@ -227,7 +226,6 @@ struct TempoWeekView: View {
         let isOn = viewModel.showSuggestions
         let isLoadingSuggestions = viewModel.isLoadingSuggestions
         let suggestedTotal = viewModel.totalSuggestedSeconds
-        let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
 
         return Button {
             viewModel.showSuggestions.toggle()
@@ -239,7 +237,7 @@ struct TempoWeekView: View {
                 } else {
                     Image(systemName: "diamond.fill")
                         .font(metrics.font(9.5, weight: .semibold))
-                        .foregroundStyle(isOn ? jiraBlue : .secondary)
+                        .foregroundStyle(isOn ? TempoStyle.jiraBlue : .secondary)
                 }
                 Text(isLoadingSuggestions ? "Loading suggestions…" : "Suggestions")
                     .font(metrics.font(11.5, weight: .medium))
@@ -247,19 +245,19 @@ struct TempoWeekView: View {
                 if !isLoadingSuggestions && suggestedTotal > 0 {
                     Text(TempoDurationFormatter.format(seconds: suggestedTotal))
                         .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(isOn ? jiraBlue : .secondary)
+                        .foregroundStyle(isOn ? TempoStyle.jiraBlue : .secondary)
                 }
             }
             .padding(.horizontal, metrics.pt(8))
             .padding(.vertical, metrics.pt(4))
             .background(
-                isOn ? jiraBlue.opacity(0.13) : Color(nsColor: .controlBackgroundColor),
+                isOn ? TempoStyle.jiraBlue.opacity(0.13) : Color(nsColor: .controlBackgroundColor),
                 in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
                     .strokeBorder(
-                        isOn ? jiraBlue.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.5),
+                        isOn ? TempoStyle.jiraBlue.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.5),
                         lineWidth: 1
                     )
             )
@@ -280,6 +278,7 @@ struct TempoWeekView: View {
         let barColor: Color = (required > 0 && logged >= required)
             ? .green
             : (logged > 0 ? Color.accentColor : Color.secondary.opacity(0.35))
+        let pillBarWidth = metrics.pt(116)
 
         return VStack(alignment: .trailing, spacing: metrics.pt(4)) {
             HStack(spacing: metrics.pt(4)) {
@@ -291,16 +290,14 @@ struct TempoWeekView: View {
                     .foregroundStyle(.primary)
             }
 
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.1))
-                    Capsule()
-                        .fill(barColor)
-                        .frame(width: max(progress > 0 ? 4 : 0, geo.size.width * progress))
-                }
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.1))
+                Capsule()
+                    .fill(barColor)
+                    .frame(width: max(progress > 0 ? 4 : 0, pillBarWidth * progress))
             }
-            .frame(width: metrics.pt(116), height: metrics.pt(4))
+            .frame(width: pillBarWidth, height: metrics.pt(4))
         }
         .padding(.horizontal, metrics.pt(10))
         .padding(.vertical, metrics.pt(5))
@@ -360,16 +357,15 @@ struct TempoWeekView: View {
 
     // MARK: - Sticky Day Header Strip
 
-    private var dayHeaderStrip: some View {
+    private func dayHeaderStrip(todayKey: String) -> some View {
         let days = viewModel.displayDays
         let showSuggestionRow = viewModel.showSuggestions && viewModel.hasSuggestionsInCurrentWeek
-        let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
 
         return HStack(spacing: 0) {
             Color.clear
                 .frame(width: timeGutterWidth, height: 1)
 
-            ForEach(Array(days.enumerated()), id: \.element.id) { idx, day in
+            ForEach(days) { day in
                 let isToday = day.dateKey == todayKey
                 let progress: Double = day.requiredSeconds > 0
                     ? min(1.0, Double(day.loggedSeconds) / Double(day.requiredSeconds))
@@ -424,16 +420,14 @@ struct TempoWeekView: View {
                     .padding(.horizontal, metrics.pt(6))
                     .padding(.vertical, metrics.pt(8))
 
-                    // Thin day completion progress bar
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
+                    // Thin day completion progress bar (scaleEffect eliminates 7 GeometryReaders)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor).opacity(0.22))
+                        if progress > 0 {
                             Rectangle()
-                                .fill(Color(nsColor: .separatorColor).opacity(0.22))
-                            if progress > 0 {
-                                Rectangle()
-                                    .fill(barColor)
-                                    .frame(width: geo.size.width * progress)
-                            }
+                                .fill(barColor)
+                                .scaleEffect(x: progress, y: 1, anchor: .leading)
                         }
                     }
                     .frame(height: 2.5)
@@ -443,7 +437,7 @@ struct TempoWeekView: View {
                             if day.suggestedSeconds > 0 {
                                 Image(systemName: "diamond.fill")
                                     .font(metrics.font(8, weight: .semibold))
-                                    .foregroundStyle(jiraBlue)
+                                    .foregroundStyle(TempoStyle.jiraBlue)
                                 Text("Suggested (\(TempoDurationFormatter.format(seconds: day.suggestedSeconds)))")
                                     .font(metrics.font(10.5, weight: .medium).monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -459,14 +453,14 @@ struct TempoWeekView: View {
                         .padding(.vertical, metrics.pt(4))
                         .background(
                             day.suggestedSeconds > 0
-                                ? jiraBlue.opacity(0.07)
+                                ? TempoStyle.jiraBlue.opacity(0.07)
                                 : Color.clear,
                             in: RoundedRectangle(cornerRadius: metrics.pt(4), style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: metrics.pt(4), style: .continuous)
                                 .strokeBorder(
-                                    day.suggestedSeconds > 0 ? jiraBlue.opacity(0.24) : Color.clear,
+                                    day.suggestedSeconds > 0 ? TempoStyle.jiraBlue.opacity(0.24) : Color.clear,
                                     style: StrokeStyle(lineWidth: 0.75, dash: [3, 2])
                                 )
                         )
@@ -481,11 +475,9 @@ struct TempoWeekView: View {
                         : (day.isNonWorkingDay ? Color.primary.opacity(0.025) : Color.clear)
                 )
                 .overlay(alignment: .leading) {
-                    if idx >= 0 {
-                        Rectangle()
-                            .fill(Color(nsColor: .separatorColor).opacity(0.35))
-                            .frame(width: 1)
-                    }
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor).opacity(0.35))
+                        .frame(width: 1)
                 }
             }
         }
@@ -495,7 +487,7 @@ struct TempoWeekView: View {
 
     // MARK: - Scrollable 24-Hour Calendar Grid
 
-    private var calendarScrollGrid: some View {
+    private func calendarScrollGrid(todayKey: String) -> some View {
         let days = viewModel.displayDays
         let totalHeight = hourHeight * 24
 
@@ -518,20 +510,27 @@ struct TempoWeekView: View {
                         }
                     }
 
-                    // 7 day columns in a shared coordinate space for same-day and cross-day worklog dragging
+                    // 7 day columns in a shared coordinate space with one batched background Canvas
                     GeometryReader { gridGeo in
                         let gridWidth = max(1, gridGeo.size.width)
                         let dayColumnWidth = gridWidth / CGFloat(max(1, days.count))
 
                         ZStack(alignment: .topLeading) {
+                            // Single Equatable background Canvas (3 batched Path strokes instead of 679 per-column strokes)
+                            TempoGridLinesBackground(hourHeight: hourHeight)
+                                .equatable()
+                                .frame(width: gridWidth, height: totalHeight)
+                                .allowsHitTesting(false)
+
                             HStack(alignment: .top, spacing: 0) {
                                 ForEach(Array(days.enumerated()), id: \.element.id) { dayIdx, day in
                                     TempoDayGridColumn(
                                         day: day,
+                                        positionedEntries: viewModel.positionedEntries(forDayKey: day.dateKey),
+                                        columnWidth: dayColumnWidth,
                                         isToday: day.dateKey == todayKey,
                                         isMoveDropTarget: activeMoveDrag?.targetDayIndex == dayIdx,
-                                        movingWorklogID: activeMoveDrag?.worklog.id,
-                                        showSuggestions: viewModel.showSuggestions,
+                                        movingWorklogID: activeMoveDrag?.worklogID,
                                         canLogTime: !viewModel.isMissingTempoToken,
                                         hourHeight: hourHeight,
                                         totalHeight: totalHeight,
@@ -558,7 +557,9 @@ struct TempoWeekView: View {
                                             )
                                         },
                                         onDeleteWorklog: { worklog in
-                                            deleteWorklog(worklog)
+                                            runWorklogMutation {
+                                                try await viewModel.deleteWorklog(worklog)
+                                            }
                                         },
                                         onEditWorklog: { worklog in
                                             selectedEntryID = nil
@@ -577,13 +578,23 @@ struct TempoWeekView: View {
                                             )
                                         },
                                         onResizeWorklog: { worklog, newStart, newDuration in
-                                            resizeWorklog(worklog, startTimeSeconds: newStart, durationSeconds: newDuration)
+                                            runWorklogMutation {
+                                                _ = try await viewModel.updateWorklog(
+                                                    worklog,
+                                                    date: nil,
+                                                    startTimeSeconds: newStart,
+                                                    timeSpentSeconds: newDuration,
+                                                    description: worklog.description
+                                                )
+                                            }
                                         },
                                         onMoveDragChanged: { worklog, startLocation, currentLocation in
-                                            selectedEntryID = nil
+                                            if selectedEntryID != nil {
+                                                selectedEntryID = nil
+                                            }
                                             let cardTopY = CGFloat(worklog.startTimeSeconds) / 3600.0 * hourHeight
                                             let grabOffsetY: CGFloat
-                                            if let existing = activeMoveDrag, existing.worklog.id == worklog.id {
+                                            if let existing = activeMoveDrag, existing.worklogID == worklog.id {
                                                 grabOffsetY = existing.grabOffsetY
                                             } else {
                                                 grabOffsetY = startLocation.y - cardTopY
@@ -597,13 +608,17 @@ struct TempoWeekView: View {
                                                 gridWidth: Double(gridWidth),
                                                 dayCount: days.count
                                             )
-                                            activeMoveDrag = ActiveWorklogMoveDrag(
+                                            let next = ActiveWorklogMoveDrag(
+                                                worklogID: worklog.id,
                                                 worklog: worklog,
                                                 sourceDayIndex: dayIdx,
                                                 grabOffsetY: grabOffsetY,
                                                 targetDayIndex: snapped.dayIndex,
                                                 targetStartSeconds: snapped.startTimeSeconds
                                             )
+                                            // Avoid full-week re-renders when pointer moves inside the same 15m slot
+                                            guard activeMoveDrag != next else { return }
+                                            activeMoveDrag = next
                                         },
                                         onMoveDragEnded: {
                                             guard let drag = activeMoveDrag else { return }
@@ -613,11 +628,15 @@ struct TempoWeekView: View {
                                             let didMoveDay = destinationDay.dateKey != drag.worklog.startDate
                                             let didMoveTime = drag.targetStartSeconds != drag.worklog.startTimeSeconds
                                             if didMoveDay || didMoveTime {
-                                                moveWorklog(
-                                                    drag.worklog,
-                                                    toDate: destinationDay.date,
-                                                    startTimeSeconds: drag.targetStartSeconds
-                                                )
+                                                runWorklogMutation {
+                                                    _ = try await viewModel.updateWorklog(
+                                                        drag.worklog,
+                                                        date: destinationDay.date,
+                                                        startTimeSeconds: drag.targetStartSeconds,
+                                                        timeSpentSeconds: drag.worklog.timeSpentSeconds,
+                                                        description: drag.worklog.description
+                                                    )
+                                                }
                                             }
                                         },
                                         isFavoriteIssue: { key in
@@ -695,10 +714,10 @@ struct TempoWeekView: View {
         )
     }
 
-    private func deleteWorklog(_ worklog: TempoWorklog) {
+    private func runWorklogMutation(_ operation: @escaping () async throws -> Void) {
         Task {
             do {
-                try await viewModel.deleteWorklog(worklog)
+                try await operation()
                 actionErrorMessage = nil
             } catch {
                 actionErrorMessage = error.localizedDescription
@@ -763,40 +782,6 @@ struct TempoWeekView: View {
         .offset(x: x, y: y + 1)
     }
 
-    private func resizeWorklog(_ worklog: TempoWorklog, startTimeSeconds: Int, durationSeconds: Int) {
-        Task {
-            do {
-                try await viewModel.updateWorklog(
-                    worklog,
-                    date: nil,
-                    startTimeSeconds: startTimeSeconds,
-                    timeSpentSeconds: durationSeconds,
-                    description: worklog.description
-                )
-                actionErrorMessage = nil
-            } catch {
-                actionErrorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func moveWorklog(_ worklog: TempoWorklog, toDate: Date, startTimeSeconds: Int) {
-        Task {
-            do {
-                try await viewModel.updateWorklog(
-                    worklog,
-                    date: toDate,
-                    startTimeSeconds: startTimeSeconds,
-                    timeSpentSeconds: worklog.timeSpentSeconds,
-                    description: worklog.description
-                )
-                actionErrorMessage = nil
-            } catch {
-                actionErrorMessage = error.localizedDescription
-            }
-        }
-    }
-
     private func weekdayShort(_ date: Date) -> String {
         Self.weekdayFormatter.string(from: date)
     }
@@ -820,1067 +805,40 @@ struct TempoWeekView: View {
     }()
 }
 
-// MARK: - Single Day Column
+// MARK: - Single Batched Background Grid Canvas (3 Paths total across all 7 days)
 
-private struct TempoDayGridColumn: View {
-    let day: TempoDayColumn
-    let isToday: Bool
-    let isMoveDropTarget: Bool
-    let movingWorklogID: Int?
-    let showSuggestions: Bool
-    let canLogTime: Bool
+private struct TempoGridLinesBackground: View, Equatable {
     let hourHeight: CGFloat
-    let totalHeight: CGFloat
-    let baseURL: URL
-    let weekGridCoordinateSpace: String
-    @Binding var selectedEntryID: String?
-    let onOpenTicket: (TempoIssueSummary) -> Void
-    let onSelectTimeRange: (Int, Int) -> Void
-    let onLogSuggestion: (TempoSuggestion) -> Void
-    let onDeleteWorklog: (TempoWorklog) -> Void
-    let onEditWorklog: (TempoWorklog) -> Void
-    let onResizeWorklog: (TempoWorklog, Int, Int) -> Void
-    let onMoveDragChanged: (TempoWorklog, CGPoint, CGPoint) -> Void
-    let onMoveDragEnded: () -> Void
-    let isFavoriteIssue: (String) -> Bool
-    let onToggleFavoriteIssue: (TempoIssueSummary) -> Void
-
-    @Environment(ZoomController.self) private var zoomController
-    @State private var hoveredQuarterSeconds: Int?
-    @State private var dragRangeSeconds: (start: Int, end: Int)?
-    @State private var activeResize: (worklogID: Int, start: Int, end: Int)?
-
-    private var columnCoordinateSpaceName: String {
-        "tempo-day-column-\(day.dateKey)"
-    }
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
-
-    private var positionedEntries: [TempoPositionedEntry] {
-        var entries: [TempoCalendarEntry] = day.worklogs.map { .worklog($0) }
-        if showSuggestions {
-            entries.append(contentsOf: day.suggestions.map { .suggestion($0) })
-        }
-        return TempoWeekMath.layoutEntries(entries)
-    }
-
-    private func floorQuarterHourSeconds(for y: CGFloat) -> Int {
-        let raw = Int((y / hourHeight) * 3600.0)
-        let floored = (max(0, raw) / 900) * 900
-        return max(0, min(85_500, floored))
-    }
-
-    private func ceilQuarterHourSeconds(for y: CGFloat) -> Int {
-        let raw = Int((y / hourHeight) * 3600.0)
-        let ceiled = ((max(0, raw) + 899) / 900) * 900
-        return max(900, min(86_400, ceiled))
-    }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                // Column surface background
-                if isMoveDropTarget {
-                    Color.accentColor.opacity(0.07)
-                } else if isToday {
-                    Color.accentColor.opacity(0.03)
-                } else if day.isNonWorkingDay {
-                    Color.primary.opacity(0.025)
-                } else {
-                    Color.clear
-                }
+        Canvas { context, size in
+            var hourPath = Path()
+            var halfPath = Path()
+            var quarterPath = Path()
 
-                // Hour, half-hour, and quarter-hour grid lines
-                Canvas { context, size in
-                    let hourColor = Color(nsColor: .separatorColor).opacity(0.45)
-                    let halfColor = Color(nsColor: .separatorColor).opacity(0.18)
-                    let quarterColor = Color(nsColor: .separatorColor).opacity(0.08)
+            for hour in 0...24 {
+                let y = CGFloat(hour) * hourHeight
+                hourPath.move(to: CGPoint(x: 0, y: y))
+                hourPath.addLine(to: CGPoint(x: size.width, y: y))
 
-                    for hour in 0...24 {
-                        let y = CGFloat(hour) * hourHeight
-                        var line = Path()
-                        line.move(to: CGPoint(x: 0, y: y))
-                        line.addLine(to: CGPoint(x: size.width, y: y))
-                        context.stroke(line, with: .color(hourColor), lineWidth: 1)
+                if hour < 24 {
+                    let q1 = y + hourHeight * 0.25
+                    let half = y + hourHeight * 0.50
+                    let q3 = y + hourHeight * 0.75
 
-                        if hour < 24 {
-                            let q1 = y + hourHeight * 0.25
-                            let half = y + hourHeight * 0.50
-                            let q3 = y + hourHeight * 0.75
+                    quarterPath.move(to: CGPoint(x: 0, y: q1))
+                    quarterPath.addLine(to: CGPoint(x: size.width, y: q1))
+                    quarterPath.move(to: CGPoint(x: 0, y: q3))
+                    quarterPath.addLine(to: CGPoint(x: size.width, y: q3))
 
-                            var q1Path = Path()
-                            q1Path.move(to: CGPoint(x: 0, y: q1))
-                            q1Path.addLine(to: CGPoint(x: size.width, y: q1))
-                            context.stroke(q1Path, with: .color(quarterColor), lineWidth: 0.5)
-
-                            var halfPath = Path()
-                            halfPath.move(to: CGPoint(x: 0, y: half))
-                            halfPath.addLine(to: CGPoint(x: size.width, y: half))
-                            context.stroke(halfPath, with: .color(halfColor), lineWidth: 0.75)
-
-                            var q3Path = Path()
-                            q3Path.move(to: CGPoint(x: 0, y: q3))
-                            q3Path.addLine(to: CGPoint(x: size.width, y: q3))
-                            context.stroke(q3Path, with: .color(quarterColor), lineWidth: 0.5)
-                        }
-                    }
-                }
-                .allowsHitTesting(false)
-
-                // Empty-space click/drag time-range selector (sits behind cards so cards still capture clicks)
-                if canLogTime {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                hoveredQuarterSeconds = floorQuarterHourSeconds(for: location.y)
-                            case .ended:
-                                hoveredQuarterSeconds = nil
-                            }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                                .onChanged { value in
-                                    let dy = abs(value.location.y - value.startLocation.y)
-                                    if dy < 5 {
-                                        let start = floorQuarterHourSeconds(for: value.startLocation.y)
-                                        let end = min(86_400, start + 3600)
-                                        dragRangeSeconds = (start, max(start + 900, end))
-                                    } else {
-                                        let minY = min(value.startLocation.y, value.location.y)
-                                        let maxY = max(value.startLocation.y, value.location.y)
-                                        let start = floorQuarterHourSeconds(for: minY)
-                                        let end = max(start + 900, ceilQuarterHourSeconds(for: maxY))
-                                        dragRangeSeconds = (start, min(86_400, end))
-                                    }
-                                }
-                                .onEnded { value in
-                                    let dy = abs(value.location.y - value.startLocation.y)
-                                    let start: Int
-                                    let end: Int
-                                    if dy < 5 {
-                                        start = floorQuarterHourSeconds(for: value.startLocation.y)
-                                        end = min(86_400, start + 3600)
-                                    } else {
-                                        let minY = min(value.startLocation.y, value.location.y)
-                                        let maxY = max(value.startLocation.y, value.location.y)
-                                        start = floorQuarterHourSeconds(for: minY)
-                                        end = max(start + 900, ceilQuarterHourSeconds(for: maxY))
-                                    }
-                                    dragRangeSeconds = nil
-                                    onSelectTimeRange(start, max(900, min(86_400, end) - start))
-                                }
-                        )
-                }
-
-                // Subtle Tempo-style "HH:mm +" hover indicator on empty grid space
-                if canLogTime, dragRangeSeconds == nil, activeResize == nil, movingWorklogID == nil, let hovered = hoveredQuarterSeconds {
-                    hoverTimeIndicator(seconds: hovered, width: geo.size.width)
-                }
-
-                // Live blue drag-selection overlay
-                if let selection = dragRangeSeconds {
-                    dragSelectionOverlay(start: selection.start, end: selection.end, width: geo.size.width)
-                }
-
-                // Current-time indicator line on today's column
-                if isToday {
-                    currentTimeLine(width: geo.size.width)
-                }
-
-                // Worklogs + Jira Activity suggestion cards
-                ForEach(positionedEntries) { item in
-                    let liveResize: (start: Int, end: Int)? = {
-                        if case .worklog(let wl) = item.entry,
-                           let current = activeResize,
-                           current.worklogID == wl.id
-                        {
-                            return (current.start, current.end)
-                        }
-                        return nil
-                    }()
-                    let effectiveStart = liveResize?.start ?? item.entry.startTimeSeconds
-                    let effectiveDuration = liveResize.map { max(900, $0.end - $0.start) } ?? item.entry.durationSeconds
-                    let y = CGFloat(effectiveStart) / 3600.0 * hourHeight
-                    let rawHeight = CGFloat(effectiveDuration) / 3600.0 * hourHeight
-                    let cardHeight = max(metrics.pt(22), rawHeight - 2)
-                    let horizontalPadding: CGFloat = 3
-                    let columnGap: CGFloat = 3
-                    let usableWidth = max(20, geo.size.width - horizontalPadding * 2)
-                    let colCount = CGFloat(item.columnCount)
-                    let cardWidth = max(16, (usableWidth - columnGap * (colCount - 1)) / colCount)
-                    let x = horizontalPadding + CGFloat(item.columnIndex) * (cardWidth + columnGap)
-                    let popoverBinding = Binding<Bool>(
-                        get: { selectedEntryID == item.id },
-                        set: { presented in
-                            if presented {
-                                selectedEntryID = item.id
-                            } else if selectedEntryID == item.id {
-                                selectedEntryID = nil
-                            }
-                        }
-                    )
-
-                    Group {
-                        switch item.entry {
-                        case .worklog(let worklog):
-                            TempoWorklogCardView(
-                                worklog: worklog,
-                                cardHeight: cardHeight,
-                                baseURL: baseURL,
-                                canEdit: canLogTime,
-                                isBeingMoved: movingWorklogID == worklog.id,
-                                columnCoordinateSpaceName: columnCoordinateSpaceName,
-                                weekGridCoordinateSpaceName: weekGridCoordinateSpace,
-                                liveResizeDurationSeconds: liveResize.map { max(900, $0.end - $0.start) },
-                                liveResizeRangeText: liveResize.map {
-                                    "\(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.start)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.end))"
-                                },
-                                isFavorite: isFavoriteIssue(worklog.displayKey),
-                                isPopoverPresented: popoverBinding,
-                                onOpenTicket: onOpenTicket,
-                                onToggleFavorite: {
-                                    if let issue = worklog.issue {
-                                        onToggleFavoriteIssue(issue)
-                                    }
-                                },
-                                onEdit: { onEditWorklog(worklog) },
-                                onDelete: { onDeleteWorklog(worklog) },
-                                onMoveDragChanged: { startLoc, currLoc in
-                                    onMoveDragChanged(worklog, startLoc, currLoc)
-                                },
-                                onMoveDragEnded: {
-                                    onMoveDragEnded()
-                                },
-                                onResizeChanged: { edge, pointerY in
-                                    let clampedStart: Int
-                                    let clampedEnd: Int
-                                    switch edge {
-                                    case .bottom:
-                                        clampedStart = worklog.startTimeSeconds
-                                        clampedEnd = max(
-                                            worklog.startTimeSeconds + 900,
-                                            min(86_400, ceilQuarterHourSeconds(for: pointerY))
-                                        )
-                                    case .top:
-                                        clampedEnd = worklog.endTimeSeconds
-                                        clampedStart = max(
-                                            0,
-                                            min(worklog.endTimeSeconds - 900, floorQuarterHourSeconds(for: pointerY))
-                                        )
-                                    }
-                                    activeResize = (worklog.id, clampedStart, clampedEnd)
-                                },
-                                onResizeEnded: {
-                                    guard let final = activeResize, final.worklogID == worklog.id else { return }
-                                    activeResize = nil
-                                    let newDuration = max(900, final.end - final.start)
-                                    if final.start != worklog.startTimeSeconds || newDuration != worklog.timeSpentSeconds {
-                                        onResizeWorklog(worklog, final.start, newDuration)
-                                    }
-                                }
-                            )
-                        case .suggestion(let suggestion):
-                            TempoSuggestionCardView(
-                                suggestion: suggestion,
-                                cardHeight: cardHeight,
-                                baseURL: baseURL,
-                                canLogTime: canLogTime,
-                                isPopoverPresented: popoverBinding,
-                                onOpenTicket: onOpenTicket,
-                                onLogTime: { onLogSuggestion(suggestion) }
-                            )
-                        }
-                    }
-                    .frame(width: cardWidth, height: cardHeight)
-                    .offset(x: x, y: y + 1)
-                    .zIndex(liveResize != nil ? 50 : 1)
+                    halfPath.move(to: CGPoint(x: 0, y: half))
+                    halfPath.addLine(to: CGPoint(x: size.width, y: half))
                 }
             }
-            .coordinateSpace(name: columnCoordinateSpaceName)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(Color(nsColor: .separatorColor).opacity(0.35))
-                    .frame(width: 1)
-            }
-        }
-        .frame(height: totalHeight)
-    }
 
-    private func hoverTimeIndicator(seconds: Int, width: CGFloat) -> some View {
-        let y = CGFloat(seconds) / 3600.0 * hourHeight
-        return ZStack {
-            Rectangle()
-                .fill(Color.accentColor.opacity(0.45))
-                .frame(width: max(0, width - 2), height: 1)
-
-            HStack(spacing: 3) {
-                Text(TempoDurationFormatter.formatClock(secondsFromMidnight: seconds))
-                    .font(metrics.font(9.5, weight: .semibold).monospacedDigit())
-                Image(systemName: "plus")
-                    .font(metrics.font(8.5, weight: .bold))
-            }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(
-                Color(nsColor: .windowBackgroundColor).opacity(0.95),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.accentColor.opacity(0.4), lineWidth: 0.75)
-            )
-        }
-        .frame(width: width, height: 16)
-        .offset(y: y - 8)
-        .allowsHitTesting(false)
-    }
-
-    private func dragSelectionOverlay(start: Int, end: Int, width: CGFloat) -> some View {
-        let y = CGFloat(start) / 3600.0 * hourHeight
-        let duration = max(900, end - start)
-        let height = max(metrics.pt(22), CGFloat(duration) / 3600.0 * hourHeight - 2)
-        let rangeLabel = "\(TempoDurationFormatter.formatClock(secondsFromMidnight: start)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: end))"
-        let durLabel = TempoDurationFormatter.format(seconds: duration)
-
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Text(rangeLabel)
-                    .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Text(durLabel)
-                    .font(metrics.font(10.5, weight: .bold).monospacedDigit())
-                    .fixedSize()
-            }
-            .foregroundStyle(Color.white)
-            if height >= metrics.pt(42) {
-                Text("Release to log time")
-                    .font(metrics.font(10))
-                    .foregroundStyle(Color.white.opacity(0.82))
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .frame(width: max(16, width - 6), height: height, alignment: .topLeading)
-        .background(
-            Color.accentColor.opacity(0.32),
-            in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                .strokeBorder(Color.accentColor, lineWidth: 1.5)
-        )
-        .offset(x: 3, y: y + 1)
-        .allowsHitTesting(false)
-    }
-
-    private func currentTimeLine(width: CGFloat) -> some View {
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        let seconds = (comps.hour ?? 0) * 3600 + (comps.minute ?? 0) * 60
-        let y = CGFloat(seconds) / 3600.0 * hourHeight
-
-        return HStack(spacing: 0) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 7, height: 7)
-                .offset(x: -3)
-            Rectangle()
-                .fill(Color.accentColor)
-                .frame(width: max(0, width - 4), height: 1.5)
-        }
-        .offset(y: y - 3.5)
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - Worklog Event Card
-
-private enum WorklogResizeEdge {
-    case top
-    case bottom
-}
-
-private struct TempoWorklogCardView: View {
-    let worklog: TempoWorklog
-    let cardHeight: CGFloat
-    let baseURL: URL
-    let canEdit: Bool
-    let isBeingMoved: Bool
-    let columnCoordinateSpaceName: String
-    let weekGridCoordinateSpaceName: String
-    let liveResizeDurationSeconds: Int?
-    let liveResizeRangeText: String?
-    let isFavorite: Bool
-    @Binding var isPopoverPresented: Bool
-    let onOpenTicket: (TempoIssueSummary) -> Void
-    let onToggleFavorite: () -> Void
-    let onEdit: () -> Void
-    let onDelete: () -> Void
-    let onMoveDragChanged: (CGPoint, CGPoint) -> Void
-    let onMoveDragEnded: () -> Void
-    let onResizeChanged: (WorklogResizeEdge, CGFloat) -> Void
-    let onResizeEnded: () -> Void
-
-    @Environment(ZoomController.self) private var zoomController
-    @State private var isHovered = false
-    @State private var isHoveringResizeHandle = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
-
-    private var isResizing: Bool {
-        liveResizeDurationSeconds != nil
-    }
-
-    private var displayedDurationText: String {
-        if let liveSecs = liveResizeDurationSeconds {
-            return TempoDurationFormatter.format(seconds: liveSecs)
-        }
-        return worklog.formattedDuration
-    }
-
-    private var isCompact: Bool {
-        cardHeight < metrics.pt(40)
-    }
-
-    private var showsDescription: Bool {
-        cardHeight >= metrics.pt(92) && (worklog.description?.isEmpty == false)
-    }
-
-    private var accentColor: Color {
-        let lower = worklog.issueTypeName.lowercased()
-        if lower.contains("bug") || lower.contains("defect") {
-            return Color(red: 0.90, green: 0.32, blue: 0.28)
-        } else if lower.contains("story") {
-            return Color(red: 0.26, green: 0.72, blue: 0.44)
-        } else if lower.contains("spike") || lower.contains("research") {
-            return .purple
-        } else if lower.contains("epic") {
-            return .indigo
-        }
-        return Color(red: 0.22, green: 0.56, blue: 0.96)
-    }
-
-    private var browseURL: URL? {
-        guard let key = worklog.issue?.key else { return nil }
-        return baseURL.appendingPathComponent("browse").appendingPathComponent(key)
-    }
-
-    private var tooltipText: String {
-        var lines = [
-            "\(worklog.displayKey) — \(worklog.displayTitle)",
-            "\(worklog.formattedTimeRange) (\(worklog.formattedDuration))"
-        ]
-        if let desc = worklog.description, !desc.isEmpty {
-            lines.append(desc)
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            // Crisp left accent stripe (matching Tempo's worklog cards)
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(accentColor)
-                .frame(width: 3)
-                .padding(.vertical, metrics.pt(3))
-                .padding(.leading, metrics.pt(3))
-
-            if isCompact {
-                compactContent
-            } else {
-                standardContent
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            isHovered
-                ? Color(nsColor: .controlBackgroundColor).opacity(0.98)
-                : Color(nsColor: .controlBackgroundColor).opacity(0.86),
-            in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                .strokeBorder(
-                    isResizing
-                        ? Color.accentColor
-                        : (isHovered || isPopoverPresented
-                            ? accentColor.opacity(0.65)
-                            : Color(nsColor: .separatorColor).opacity(0.55)),
-                    style: isBeingMoved
-                        ? StrokeStyle(lineWidth: 1, dash: [4, 3])
-                        : StrokeStyle(lineWidth: isResizing ? 1.5 : (isHovered || isPopoverPresented ? 1.25 : 0.75))
-                )
-        )
-        .shadow(color: .black.opacity(isResizing ? 0.28 : 0.14), radius: isResizing ? 6 : 2, x: 0, y: 1)
-        .opacity(isBeingMoved ? 0.30 : 1.0)
-        .contentShape(RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous))
-        .onTapGesture {
-            if !isBeingMoved {
-                isPopoverPresented = true
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 6, coordinateSpace: .named(weekGridCoordinateSpaceName))
-                .onChanged { value in
-                    guard canEdit else { return }
-                    onMoveDragChanged(value.startLocation, value.location)
-                }
-                .onEnded { _ in
-                    guard canEdit else { return }
-                    onMoveDragEnded()
-                }
-        )
-        .overlay(alignment: .top) {
-            if canEdit && !isBeingMoved && cardHeight >= metrics.pt(36) {
-                resizeHandle(edge: .top)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if canEdit && !isBeingMoved {
-                resizeHandle(edge: .bottom)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if let liveResizeRangeText {
-                Text("\(liveResizeRangeText) · \(displayedDurationText)")
-                    .font(metrics.font(9.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor, in: Capsule())
-                    .padding(4)
-                    .allowsHitTesting(false)
-            }
-        }
-        .onHover { isHovered = $0 }
-        .help(tooltipText)
-        .popover(isPresented: $isPopoverPresented, arrowEdge: .trailing) {
-            worklogDetailPopover
-        }
-        .contextMenu {
-            if canEdit {
-                Button("Edit Time…") {
-                    isPopoverPresented = false
-                    onEdit()
-                }
-                Divider()
-            }
-            if let issue = worklog.issue {
-                Button(isFavorite ? "Remove from Favorites" : "Add to Favorites") {
-                    onToggleFavorite()
-                }
-                Button("Open \(issue.key) in Tab") {
-                    onOpenTicket(issue)
-                }
-                Button("Copy Issue Key") {
-                    copyToPasteboard(issue.key)
-                }
-            }
-            if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                Button("Open in Browser") {
-                    NSWorkspace.shared.open(browseURL)
-                }
-            }
-            Divider()
-            Button("Delete Worklog", role: .destructive) {
-                isPopoverPresented = false
-                onDelete()
-            }
+            context.stroke(hourPath, with: .color(Color(nsColor: .separatorColor).opacity(0.45)), lineWidth: 1)
+            context.stroke(halfPath, with: .color(Color(nsColor: .separatorColor).opacity(0.18)), lineWidth: 0.75)
+            context.stroke(quarterPath, with: .color(Color(nsColor: .separatorColor).opacity(0.08)), lineWidth: 0.5)
         }
     }
-
-    private var compactContent: some View {
-        HStack(spacing: metrics.pt(5)) {
-            IssueTypeIconView(
-                issueTypeName: worklog.issueTypeName,
-                size: metrics.pt(12),
-                showsHoverTooltip: false
-            )
-
-            Text(worklog.displayTitle)
-                .font(metrics.font(11, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: metrics.pt(2))
-
-            Text(displayedDurationText)
-                .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.primary)
-                .fixedSize()
-        }
-        .padding(.horizontal, metrics.pt(6))
-        .padding(.vertical, metrics.pt(2))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-    }
-
-    private var standardContent: some View {
-        VStack(alignment: .leading, spacing: metrics.pt(3)) {
-            Text(worklog.displayTitle)
-                .font(metrics.font(11.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(cardHeight >= metrics.pt(80) ? 2 : 1)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if showsDescription, let desc = worklog.description {
-                Text(desc)
-                    .font(metrics.font(10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(cardHeight >= metrics.pt(140) ? 3 : 2)
-                    .truncationMode(.tail)
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: metrics.pt(4)) {
-                IssueTypeIconView(
-                    issueTypeName: worklog.issueTypeName,
-                    size: metrics.pt(11.5),
-                    showsHoverTooltip: false
-                )
-
-                Text(worklog.displayKey)
-                    .font(metrics.mono(10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                Spacer(minLength: metrics.pt(2))
-
-                Text(displayedDurationText)
-                    .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.primary)
-                    .fixedSize()
-            }
-        }
-        .padding(.horizontal, metrics.pt(6))
-        .padding(.vertical, metrics.pt(5))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func resizeHandle(edge: WorklogResizeEdge) -> some View {
-        let hitHeight: CGFloat = cardHeight < metrics.pt(30) ? 6 : 7
-        return ZStack {
-            Color.clear
-            if isHovered || isHoveringResizeHandle || isResizing {
-                Capsule()
-                    .fill(isResizing ? Color.accentColor : Color.primary.opacity(0.42))
-                    .frame(width: 24, height: 2.5)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: hitHeight)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering && !isHoveringResizeHandle {
-                NSCursor.resizeUpDown.push()
-                isHoveringResizeHandle = true
-            } else if !hovering && isHoveringResizeHandle {
-                NSCursor.pop()
-                isHoveringResizeHandle = false
-            }
-        }
-        .onDisappear {
-            if isHoveringResizeHandle {
-                NSCursor.pop()
-                isHoveringResizeHandle = false
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 2, coordinateSpace: .named(columnCoordinateSpaceName))
-                .onChanged { value in
-                    onResizeChanged(edge, value.location.y)
-                }
-                .onEnded { _ in
-                    onResizeEnded()
-                }
-        )
-    }
-
-    private var worklogDetailPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                IssueTypeIconView(
-                    issueTypeName: worklog.issueTypeName,
-                    size: 14,
-                    showsHoverTooltip: false
-                )
-                Text(worklog.displayKey)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(worklog.formattedDuration)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(accentColor.opacity(0.16), in: Capsule())
-            }
-
-            Text(worklog.displayTitle)
-                .font(.system(size: 13.5, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 6) {
-                Image(systemName: "clock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("\(worklog.startDate) · \(worklog.formattedTimeRange)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            if let desc = worklog.description, !desc.isEmpty {
-                Divider()
-                Text(desc)
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-
-            Divider()
-            HStack(spacing: 8) {
-                if canEdit {
-                    Button {
-                        isPopoverPresented = false
-                        onEdit()
-                    } label: {
-                        Label("Edit", systemImage: "pencil")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-
-                if let issue = worklog.issue {
-                    Button {
-                        isPopoverPresented = false
-                        onOpenTicket(issue)
-                    } label: {
-                        Label("Ticket", systemImage: "arrow.up.right.square")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                        Button("Browser") {
-                            NSWorkspace.shared.open(browseURL)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-
-                Spacer()
-
-                if canEdit {
-                    Button(role: .destructive) {
-                        isPopoverPresented = false
-                        onDelete()
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Delete worklog")
-                }
-            }
-        }
-        .padding(14)
-        .frame(width: 300)
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-}
-
-// MARK: - Jira Activity Suggestion Card
-
-private struct TempoSuggestionCardView: View {
-    let suggestion: TempoSuggestion
-    let cardHeight: CGFloat
-    let baseURL: URL
-    let canLogTime: Bool
-    @Binding var isPopoverPresented: Bool
-    let onOpenTicket: (TempoIssueSummary) -> Void
-    let onLogTime: () -> Void
-
-    @Environment(ZoomController.self) private var zoomController
-    @State private var isHovered = false
-
-    private var metrics: ZoomMetrics {
-        zoomController.metrics
-    }
-
-    private var isCompact: Bool {
-        cardHeight < metrics.pt(40)
-    }
-
-    private var showsReason: Bool {
-        cardHeight >= metrics.pt(76)
-    }
-
-    private var jiraBlue: Color {
-        Color(red: 0.22, green: 0.56, blue: 0.96)
-    }
-
-    private var browseURL: URL? {
-        baseURL.appendingPathComponent("browse").appendingPathComponent(suggestion.displayKey)
-    }
-
-    private var tooltipText: String {
-        [
-            "Suggested · \(suggestion.displayKey) — \(suggestion.displayTitle)",
-            "\(suggestion.formattedTimeRange) (\(suggestion.formattedDuration))",
-            suggestion.reasonSummary
-        ].joined(separator: "\n")
-    }
-
-    var body: some View {
-        Button {
-            isPopoverPresented = true
-        } label: {
-            HStack(spacing: 0) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(jiraBlue.opacity(0.85))
-                    .frame(width: 3)
-                    .padding(.vertical, metrics.pt(3))
-                    .padding(.leading, metrics.pt(3))
-
-                if isCompact {
-                    compactContent
-                } else {
-                    standardContent
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                isHovered
-                    ? jiraBlue.opacity(0.14)
-                    : jiraBlue.opacity(0.08),
-                in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                    .strokeBorder(
-                        isHovered || isPopoverPresented
-                            ? jiraBlue.opacity(0.75)
-                            : jiraBlue.opacity(0.42),
-                        style: StrokeStyle(lineWidth: isHovered || isPopoverPresented ? 1.2 : 0.9, dash: [4, 3])
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(tooltipText)
-        .popover(isPresented: $isPopoverPresented, arrowEdge: .trailing) {
-            suggestionDetailPopover
-        }
-        .contextMenu {
-            if canLogTime {
-                Button("Log Time…") {
-                    isPopoverPresented = false
-                    onLogTime()
-                }
-                Divider()
-            }
-            Button("Open \(suggestion.displayKey) in Tab") {
-                onOpenTicket(suggestion.issue)
-            }
-            Button("Copy Issue Key") {
-                copyToPasteboard(suggestion.displayKey)
-            }
-            if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                Button("Open in Browser") {
-                    NSWorkspace.shared.open(browseURL)
-                }
-            }
-        }
-    }
-
-    private var compactContent: some View {
-        HStack(spacing: metrics.pt(5)) {
-            Image(systemName: "diamond.fill")
-                .font(metrics.font(9.5, weight: .semibold))
-                .foregroundStyle(jiraBlue)
-
-            Text(suggestion.displayTitle)
-                .font(metrics.font(11, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.92))
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: metrics.pt(2))
-
-            Text(suggestion.formattedDuration)
-                .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .fixedSize()
-        }
-        .padding(.horizontal, metrics.pt(6))
-        .padding(.vertical, metrics.pt(2))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-    }
-
-    private var standardContent: some View {
-        VStack(alignment: .leading, spacing: metrics.pt(3)) {
-            Text(suggestion.displayTitle)
-                .font(metrics.font(11.5, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.92))
-                .lineLimit(cardHeight >= metrics.pt(80) ? 2 : 1)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if showsReason {
-                Text(suggestion.reasonSummary)
-                    .font(metrics.font(10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: metrics.pt(4)) {
-                Image(systemName: "diamond.fill")
-                    .font(metrics.font(9, weight: .semibold))
-                    .foregroundStyle(jiraBlue)
-
-                Text(suggestion.displayKey)
-                    .font(metrics.mono(10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                Spacer(minLength: metrics.pt(2))
-
-                Text(suggestion.formattedDuration)
-                    .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-            }
-        }
-        .padding(.horizontal, metrics.pt(6))
-        .padding(.vertical, metrics.pt(5))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var suggestionDetailPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                HStack(spacing: 4) {
-                    Image(systemName: "diamond.fill")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text("Suggested")
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                .foregroundStyle(jiraBlue)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(jiraBlue.opacity(0.14), in: Capsule())
-
-                Text(suggestion.displayKey)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Text(suggestion.formattedDuration)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.primary)
-            }
-
-            Text(suggestion.displayTitle)
-                .font(.system(size: 13.5, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 6) {
-                Image(systemName: "clock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("\(suggestion.startDate) · \(suggestion.formattedTimeRange)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            if !suggestion.events.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Detected Jira Activity")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    ForEach(suggestion.events.prefix(6)) { event in
-                        HStack(spacing: 6) {
-                            Text(Self.eventTimeFormatter.string(from: event.timestamp))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                            Text(event.detail ?? event.kind.displayVerb)
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
-            HStack(spacing: 8) {
-                if canLogTime {
-                    Button {
-                        isPopoverPresented = false
-                        onLogTime()
-                    } label: {
-                        Label("Log Time…", systemImage: "clock.badge.plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-
-                Button {
-                    isPopoverPresented = false
-                    onOpenTicket(suggestion.issue)
-                } label: {
-                    Label("Open Ticket", systemImage: "arrow.up.right.square")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                    Button("Browser") {
-                        NSWorkspace.shared.open(browseURL)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-        }
-        .padding(14)
-        .frame(width: 310)
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-
-    private static let eventTimeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
 }

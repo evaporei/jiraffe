@@ -33,6 +33,8 @@ struct LabelsEditorPopover: View {
     }
 
     var body: some View {
+        let currentSuggestions = availableSuggestions
+
         VStack(alignment: .leading, spacing: 10) {
             Text("Edit Labels")
                 .font(.caption.weight(.semibold))
@@ -42,12 +44,12 @@ struct LabelsEditorPopover: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($isFieldFocused)
                 .onSubmit {
-                    if let exact = availableSuggestions.first(where: {
+                    if let exact = currentSuggestions.first(where: {
                         $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame
                     }) {
                         addLabel(exact)
-                    } else if availableSuggestions.count == 1 && !canCreateTypedLabel {
-                        addLabel(availableSuggestions[0])
+                    } else if currentSuggestions.count == 1 && !canCreateTypedLabel {
+                        addLabel(currentSuggestions[0])
                     } else {
                         addLabel(normalizedQuery)
                     }
@@ -56,7 +58,7 @@ struct LabelsEditorPopover: View {
             // Live Jira label autocomplete results
             if !normalizedQuery.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    if isSearching && availableSuggestions.isEmpty {
+                    if isSearching && currentSuggestions.isEmpty {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
@@ -72,10 +74,10 @@ struct LabelsEditorPopover: View {
                             .foregroundStyle(.red)
                             .padding(.horizontal, 6)
                     } else {
-                        if !availableSuggestions.isEmpty {
+                        if !currentSuggestions.isEmpty {
                             ScrollView {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    ForEach(availableSuggestions, id: \.self) { match in
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(currentSuggestions, id: \.self) { match in
                                         PopoverOptionRow(isSelected: false) {
                                             Text(match)
                                                 .font(.callout)
@@ -88,7 +90,7 @@ struct LabelsEditorPopover: View {
                                     }
                                 }
                             }
-                            .frame(height: min(160, max(32, CGFloat(availableSuggestions.count) * 28)))
+                            .frame(height: min(160, max(32, CGFloat(currentSuggestions.count) * 28)))
                         }
 
                         if canCreateTypedLabel {
@@ -132,7 +134,7 @@ struct LabelsEditorPopover: View {
                         .padding(.vertical, 2)
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
+                        LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(labels, id: \.self) { label in
                                 HStack(spacing: 6) {
                                     Text(label)
@@ -176,7 +178,7 @@ struct LabelsEditorPopover: View {
                 Spacer()
                 Button("Save") {
                     if !normalizedQuery.isEmpty,
-                       availableSuggestions.first(where: { $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame }) != nil
+                       currentSuggestions.first(where: { $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame }) != nil
                         || canCreateTypedLabel
                     {
                         addLabel(normalizedQuery)
@@ -202,13 +204,14 @@ struct LabelsEditorPopover: View {
                 isSearching = false
                 return
             }
-            isSearching = true
             searchError = nil
             do {
                 try await Task.sleep(for: .milliseconds(180))
                 guard !Task.isCancelled else { return }
+                isSearching = true
                 suggestions = try await searchLabels(normalizedQuery)
             } catch is CancellationError {
+                isSearching = false
                 return
             } catch {
                 searchError = error.localizedDescription
@@ -247,6 +250,8 @@ struct SingleOptionEditorPopover: View {
     }
 
     var body: some View {
+        let visibleOptions = filteredOptions
+
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.caption.weight(.semibold))
@@ -259,11 +264,11 @@ struct SingleOptionEditorPopover: View {
                     .focused($isSearchFocused)
             }
 
-            if filteredOptions.count <= 10 && options.count <= 10 {
-                optionRows
+            if visibleOptions.count <= 10 && options.count <= 10 {
+                optionRows(visibleOptions)
             } else {
                 ScrollView {
-                    optionRows
+                    optionRows(visibleOptions)
                 }
                 .frame(height: 250)
             }
@@ -278,8 +283,8 @@ struct SingleOptionEditorPopover: View {
         }
     }
 
-    private var optionRows: some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func optionRows(_ visibleOptions: [DynamicFieldOption]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 2) {
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 PopoverOptionRow(isSelected: selectedID == nil) {
                     Text("None")
@@ -293,7 +298,7 @@ struct SingleOptionEditorPopover: View {
                 }
             }
 
-            ForEach(filteredOptions) { option in
+            ForEach(visibleOptions) { option in
                 let isCurrent = selectedID == option.id
                 PopoverOptionRow(isSelected: isCurrent) {
                     Text(option.label)
@@ -383,7 +388,7 @@ struct MultiOptionEditorPopover: View {
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 2) {
             ForEach(filteredOptions) { option in
                 let isPicked = selectedIDs.contains(option.id)
                 PopoverOptionRow(isSelected: isPicked) {
@@ -524,7 +529,7 @@ struct DateFieldEditorPopover: View {
                 Spacer()
                 Button("Save") {
                     dismiss()
-                    onSave(Self.formatISO(pickedDate))
+                    onSave(ISO8601DateOnlyFormatter.string(from: pickedDate))
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -532,26 +537,12 @@ struct DateFieldEditorPopover: View {
         }
         .padding(12)
         .onAppear {
-            if let currentISODate, let parsed = Self.parseISO(currentISODate) {
+            if let currentISODate, let parsed = ISO8601DateOnlyFormatter.date(from: currentISODate) {
                 pickedDate = parsed
             } else {
                 pickedDate = Date()
             }
         }
-    }
-
-    private static func parseISO(_ iso: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: iso)
-    }
-
-    private static func formatISO(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
     }
 }
 
@@ -585,7 +576,7 @@ struct SprintEditorPopover: View {
     }
 
     private var sprintRows: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 2) {
             PopoverOptionRow(isSelected: currentSprintID == nil) {
                 Text("Backlog (No Sprint)")
                     .font(.callout)

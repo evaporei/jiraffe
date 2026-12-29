@@ -37,9 +37,9 @@ struct TempoLogTimeSheet: View {
 
     @State private var selectedIssue: TempoIssueSummary?
     @State private var issueQuery: String = ""
+    @State private var cachedLocalCandidates: [TempoIssueSummary] = []
     @State private var remoteResults: [TempoIssueSummary] = []
     @State private var isSearchingIssues = false
-    @State private var searchTask: Task<Void, Never>?
     @FocusState private var isIssueSearchFocused: Bool
 
     @State private var date: Date
@@ -97,22 +97,16 @@ struct TempoLogTimeSheet: View {
         }
     }
 
-    private var nonFavoriteCandidates: [TempoIssueSummary] {
-        let favKeys = Set(viewModel.favoriteIssues.map { $0.key.uppercased() })
-        let allLocal = viewModel.candidateIssues(knownTickets: knownTickets)
+    private func computeNonFavoriteCandidates(favorites: [TempoIssueSummary]) -> [TempoIssueSummary] {
         let q = trimmedQuery.lowercased()
-
-        var seen = favKeys
+        var seen = Set(favorites.map { $0.key.uppercased() })
         var combined: [TempoIssueSummary] = []
 
-        let filteredLocal: [TempoIssueSummary]
-        if q.isEmpty {
-            filteredLocal = allLocal
-        } else {
-            filteredLocal = allLocal.filter {
+        let filteredLocal = q.isEmpty
+            ? cachedLocalCandidates
+            : cachedLocalCandidates.filter {
                 $0.key.lowercased().contains(q) || $0.summary.lowercased().contains(q)
             }
-        }
 
         for item in filteredLocal + remoteResults {
             if seen.insert(item.key.uppercased()).inserted {
@@ -120,10 +114,6 @@ struct TempoLogTimeSheet: View {
             }
         }
         return Array(combined.prefix(q.isEmpty ? 8 : 10))
-    }
-
-    private var firstSelectableCandidate: TempoIssueSummary? {
-        matchingFavorites.first ?? nonFavoriteCandidates.first
     }
 
     private var parsedDurationSeconds: Int? {
@@ -139,6 +129,9 @@ struct TempoLogTimeSheet: View {
     }
 
     var body: some View {
+        let favs = matchingFavorites
+        let candidates = computeNonFavoriteCandidates(favorites: favs)
+
         VStack(alignment: .leading, spacing: 14) {
             // Sheet title header
             HStack(spacing: 8) {
@@ -218,11 +211,8 @@ struct TempoLogTimeSheet: View {
                                 .textFieldStyle(.plain)
                                 .font(.callout)
                                 .focused($isIssueSearchFocused)
-                                .onChange(of: issueQuery) { _, newValue in
-                                    scheduleRemoteSearch(for: newValue)
-                                }
                                 .onSubmit {
-                                    if let first = firstSelectableCandidate {
+                                    if let first = favs.first ?? candidates.first {
                                         selectIssue(first)
                                     }
                                 }
@@ -257,10 +247,10 @@ struct TempoLogTimeSheet: View {
                                 )
                         )
 
-                        if !matchingFavorites.isEmpty || !nonFavoriteCandidates.isEmpty {
+                        if !favs.isEmpty || !candidates.isEmpty {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 2) {
-                                    if !matchingFavorites.isEmpty {
+                                    if !favs.isEmpty {
                                         HStack(spacing: 4) {
                                             Image(systemName: "star.fill")
                                                 .font(.system(size: 9))
@@ -273,13 +263,13 @@ struct TempoLogTimeSheet: View {
                                         .padding(.top, 4)
                                         .padding(.bottom, 2)
 
-                                        ForEach(matchingFavorites, id: \.key) { item in
+                                        ForEach(favs, id: \.key) { item in
                                             candidateRow(item, isFavorite: true)
                                         }
                                     }
 
-                                    if !nonFavoriteCandidates.isEmpty {
-                                        if !matchingFavorites.isEmpty {
+                                    if !candidates.isEmpty {
+                                        if !favs.isEmpty {
                                             Divider()
                                                 .padding(.vertical, 4)
                                                 .padding(.horizontal, 6)
@@ -288,10 +278,10 @@ struct TempoLogTimeSheet: View {
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(.secondary)
                                             .padding(.horizontal, 8)
-                                            .padding(.top, matchingFavorites.isEmpty ? 4 : 0)
+                                            .padding(.top, favs.isEmpty ? 4 : 0)
                                             .padding(.bottom, 2)
 
-                                        ForEach(nonFavoriteCandidates, id: \.key) { item in
+                                        ForEach(candidates, id: \.key) { item in
                                             candidateRow(item, isFavorite: false)
                                         }
                                     }
@@ -495,12 +485,35 @@ struct TempoLogTimeSheet: View {
         .padding(18)
         .frame(width: 470)
         .onAppear {
+            cachedLocalCandidates = viewModel.candidateIssues(knownTickets: knownTickets)
             if selectedIssue == nil {
                 isIssueSearchFocused = true
             }
         }
-        .onDisappear {
-            searchTask?.cancel()
+        .onChange(of: knownTickets.count) { _, _ in
+            cachedLocalCandidates = viewModel.candidateIssues(knownTickets: knownTickets)
+        }
+        .task(id: trimmedQuery) {
+            let trimmed = trimmedQuery
+            guard trimmed.count >= 2 else {
+                remoteResults = []
+                isSearchingIssues = false
+                return
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                isSearchingIssues = true
+                let hits = try await viewModel.searchIssues(query: trimmed)
+                guard !Task.isCancelled else { return }
+                remoteResults = hits
+            } catch is CancellationError {
+                isSearchingIssues = false
+                return
+            } catch {
+                // Keep local matches visible if remote search fails transiently
+            }
+            isSearchingIssues = false
         }
     }
 
@@ -562,32 +575,6 @@ struct TempoLogTimeSheet: View {
         issueQuery = ""
         remoteResults = []
         errorMessage = nil
-    }
-
-    private func scheduleRemoteSearch(for query: String) {
-        searchTask?.cancel()
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else {
-            remoteResults = []
-            isSearchingIssues = false
-            return
-        }
-
-        isSearchingIssues = true
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            do {
-                let hits = try await viewModel.searchIssues(query: trimmed)
-                guard !Task.isCancelled else { return }
-                remoteResults = hits
-            } catch {
-                // Keep local matches visible if remote search fails transiently
-            }
-            if !Task.isCancelled {
-                isSearchingIssues = false
-            }
-        }
     }
 
     private func submit() {
