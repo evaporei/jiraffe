@@ -61,6 +61,10 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Jiraffe reads events from your work calendar to suggest meetings for Tempo time logging.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Jiraffe reads events from your work calendar to suggest meetings for Tempo time logging.</string>
 </dict>
 </plist>
 EOF

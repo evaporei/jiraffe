@@ -160,6 +160,11 @@ public struct TempoActivityEvent: Sendable, Identifiable, Equatable, Codable {
     }
 }
 
+public enum TempoSuggestionSource: String, Sendable, Equatable, Codable {
+    case jiraActivity
+    case calendar
+}
+
 public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
     public let id: String
     public let issue: TempoIssueSummary
@@ -168,6 +173,9 @@ public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
     public let startTimeSeconds: Int
     public let durationSeconds: Int
     public let events: [TempoActivityEvent]
+    public let source: TempoSuggestionSource
+    public let calendarTitle: String?
+    public let eventTitle: String?
 
     public init(
         id: String,
@@ -175,7 +183,10 @@ public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
         startDate: String,
         startTimeSeconds: Int,
         durationSeconds: Int,
-        events: [TempoActivityEvent] = []
+        events: [TempoActivityEvent] = [],
+        source: TempoSuggestionSource = .jiraActivity,
+        calendarTitle: String? = nil,
+        eventTitle: String? = nil
     ) {
         self.id = id
         self.issue = issue
@@ -183,6 +194,34 @@ public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
         self.startTimeSeconds = max(0, min(86_399, startTimeSeconds))
         self.durationSeconds = max(900, durationSeconds)
         self.events = events
+        self.source = source
+        self.calendarTitle = calendarTitle
+        self.eventTitle = eventTitle
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, issue, startDate, startTimeSeconds, durationSeconds, events, source, calendarTitle, eventTitle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.issue = try c.decode(TempoIssueSummary.self, forKey: .issue)
+        self.startDate = try c.decode(String.self, forKey: .startDate)
+        self.startTimeSeconds = max(0, min(86_399, try c.decode(Int.self, forKey: .startTimeSeconds)))
+        self.durationSeconds = max(900, try c.decode(Int.self, forKey: .durationSeconds))
+        self.events = try c.decodeIfPresent([TempoActivityEvent].self, forKey: .events) ?? []
+        self.source = try c.decodeIfPresent(TempoSuggestionSource.self, forKey: .source) ?? .jiraActivity
+        self.calendarTitle = try c.decodeIfPresent(String.self, forKey: .calendarTitle)
+        self.eventTitle = try c.decodeIfPresent(String.self, forKey: .eventTitle)
+    }
+
+    public var isCalendarEvent: Bool {
+        source == .calendar
+    }
+
+    public var hasLinkedIssue: Bool {
+        !issue.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var endTimeSeconds: Int {
@@ -194,7 +233,10 @@ public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
     }
 
     public var displayTitle: String {
-        issue.summary.isEmpty ? issue.key : issue.summary
+        if let eventTitle, !eventTitle.isEmpty {
+            return eventTitle
+        }
+        return issue.summary.isEmpty ? issue.key : issue.summary
     }
 
     public var issueTypeName: String {
@@ -210,6 +252,12 @@ public struct TempoSuggestion: Sendable, Identifiable, Equatable, Codable {
     }
 
     public var reasonSummary: String {
+        if source == .calendar {
+            if let calendarTitle, !calendarTitle.isEmpty {
+                return calendarTitle
+            }
+            return "Calendar event"
+        }
         var seen: [String] = []
         for event in events {
             let label = (event.detail?.isEmpty == false) ? event.detail! : event.kind.displayVerb
@@ -751,6 +799,131 @@ public enum TempoSuggestionBuilder {
         }
 
         return suggestionsByDate
+    }
+
+    /// Converts company macOS Calendar events into 15m-aligned Tempo suggestions, auto-linking any Jira
+    /// ticket key mentioned in the event title, notes, or location, and suppressing events already logged.
+    public static func buildCalendarSuggestions(
+        from calendarEvents: [TempoCalendarSourceEvent],
+        loggedWorklogs: [TempoWorklog],
+        weekDateKeys: Set<String>,
+        knownIssuesByKey: [String: TempoIssueSummary] = [:],
+        calendar: Calendar = TempoWeekMath.isoCalendar
+    ) -> [String: [TempoSuggestion]] {
+        guard !calendarEvents.isEmpty else { return [:] }
+        let worklogsByDate = Dictionary(grouping: loggedWorklogs, by: \.startDate)
+        var result: [String: [TempoSuggestion]] = [:]
+
+        for event in calendarEvents {
+            let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty, event.endDate > event.startDate else { continue }
+            let dateKey = TempoWeekMath.dateKey(for: event.startDate, calendar: calendar)
+            guard weekDateKeys.contains(dateKey) else { continue }
+
+            let rawStart = secondsSinceMidnight(for: event.startDate, calendar: calendar)
+            let snappedStart = (rawStart / 900) * 900
+            let rawDuration = Int(event.endDate.timeIntervalSince(event.startDate))
+            let roundedDuration = max(900, ((rawDuration + 450) / 900) * 900)
+            let boundedDuration = max(900, min(roundedDuration, max(900, 86_400 - snappedStart)))
+            let endSecs = min(86_400, snappedStart + boundedDuration)
+
+            let detectedKey = extractJiraKey(from: title)
+                ?? event.notes.flatMap(extractJiraKey(from:))
+                ?? event.location.flatMap(extractJiraKey(from:))
+
+            let linkedIssue: TempoIssueSummary
+            if let key = detectedKey {
+                if let known = knownIssuesByKey[key] {
+                    linkedIssue = known
+                } else {
+                    linkedIssue = TempoIssueSummary(id: 0, key: key, summary: title, issueTypeName: "Task")
+                }
+            } else {
+                linkedIssue = TempoIssueSummary(id: 0, key: "", summary: title, issueTypeName: "Task")
+            }
+
+            // Suppress if an overlapping worklog already covers this meeting (by linked issue or matching title)
+            let dayWorklogs = worklogsByDate[dateKey] ?? []
+            let alreadyLogged = dayWorklogs.contains { wl in
+                let overlaps = snappedStart < wl.endTimeSeconds && endSecs > wl.startTimeSeconds
+                guard overlaps else { return false }
+                if let key = detectedKey,
+                   wl.issue?.key.caseInsensitiveCompare(key) == .orderedSame
+                {
+                    return true
+                }
+                if let desc = wl.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !desc.isEmpty,
+                   desc.caseInsensitiveCompare(title) == .orderedSame
+                {
+                    return true
+                }
+                return false
+            }
+            if alreadyLogged { continue }
+
+            let suggestion = TempoSuggestion(
+                id: "cal-\(dateKey)-\(event.id)",
+                issue: linkedIssue,
+                startDate: dateKey,
+                startTimeSeconds: snappedStart,
+                durationSeconds: boundedDuration,
+                events: [],
+                source: .calendar,
+                calendarTitle: event.calendarTitle.isEmpty ? event.sourceTitle : event.calendarTitle,
+                eventTitle: title
+            )
+            result[dateKey, default: []].append(suggestion)
+        }
+
+        for key in result.keys {
+            result[key]?.sort { lhs, rhs in
+                if lhs.startTimeSeconds != rhs.startTimeSeconds {
+                    return lhs.startTimeSeconds < rhs.startTimeSeconds
+                }
+                return lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle) == .orderedAscending
+            }
+        }
+        return result
+    }
+
+    /// Merges Jira activity suggestions and calendar event suggestions per day in chronological order.
+    public static func mergeSuggestions(
+        jira: [String: [TempoSuggestion]],
+        calendar: [String: [TempoSuggestion]]
+    ) -> [String: [TempoSuggestion]] {
+        guard !calendar.isEmpty else { return jira }
+        var merged = jira
+        for (dateKey, calItems) in calendar {
+            var combined = merged[dateKey] ?? []
+            combined.append(contentsOf: calItems)
+            combined.sort { lhs, rhs in
+                if lhs.startTimeSeconds != rhs.startTimeSeconds {
+                    return lhs.startTimeSeconds < rhs.startTimeSeconds
+                }
+                if lhs.durationSeconds != rhs.durationSeconds {
+                    return lhs.durationSeconds > rhs.durationSeconds
+                }
+                return lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle) == .orderedAscending
+            }
+            merged[dateKey] = combined
+        }
+        return merged
+    }
+
+    private static let embeddedTicketKeyRegex = try! NSRegularExpression(
+        pattern: #"\b([A-Z][A-Z0-9]{1,14}-[1-9][0-9]*)\b"#
+    )
+
+    private static func extractJiraKey(from text: String) -> String? {
+        let ns = text as NSString
+        guard let match = embeddedTicketKeyRegex.firstMatch(
+            in: text,
+            range: NSRange(location: 0, length: ns.length)
+        ) else {
+            return nil
+        }
+        return ns.substring(with: match.range(at: 1))
     }
 
     private static func secondsSinceMidnight(for date: Date, calendar: Calendar) -> Int {

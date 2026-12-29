@@ -45,12 +45,15 @@ public final class TempoViewModel {
     private let credentialProvider: CredentialProvider
     private let persistenceStore: PersistenceStore
     private let transport: any HTTPTransport
+    private let calendarProvider: any CalendarEventsProviding
     private let demoMode: Bool
     private var cachedConfig: JiraConfig?
     private var cachedUser: Assignee?
     private var cachedIssuesByID: [Int: TempoIssueSummary] = [:]
+    private var cachedIssuesByKey: [String: TempoIssueSummary] = [:]
     private var weekCache: [String: TempoWeekSnapshot] = [:]
     private var serverActivityByWeek: [String: [TempoActivityEvent]] = [:]
+    private var calendarEventsByWeek: [String: [TempoCalendarSourceEvent]] = [:]
     private var localActivityEvents: [TempoActivityEvent]
     private var activeLoadID = UUID()
 
@@ -59,12 +62,14 @@ public final class TempoViewModel {
         credentialProvider: CredentialProvider = CredentialProvider(),
         persistenceStore: PersistenceStore = PersistenceStore(),
         transport: any HTTPTransport = URLSessionHTTPTransport.shared,
+        calendarProvider: any CalendarEventsProviding = SystemCalendarEventProvider(),
         demoSnapshot: TempoWeekSnapshot? = nil
     ) {
         self.weekStartDate = TempoWeekMath.monday(containing: initialDate)
         self.credentialProvider = credentialProvider
         self.persistenceStore = persistenceStore
         self.transport = transport
+        self.calendarProvider = calendarProvider
         self.demoMode = demoSnapshot != nil
         if demoSnapshot == nil {
             let loaded = persistenceStore.loadTicketActivity()
@@ -270,6 +275,7 @@ public final class TempoViewModel {
         cachedUser = nil
         weekCache.removeAll()
         serverActivityByWeek.removeAll()
+        calendarEventsByWeek.removeAll()
         await refresh(knownTickets: knownTickets)
     }
 
@@ -661,10 +667,21 @@ public final class TempoViewModel {
         let weekKeys = Set(target.days.map(\.dateKey))
         let allWorklogs = target.days.flatMap(\.worklogs)
         let serverEvents = serverActivityByWeek[target.weekStart] ?? []
-        let suggestionsByDate = TempoSuggestionBuilder.buildSuggestions(
+        let calendarEvents = calendarEventsByWeek[target.weekStart] ?? []
+        let jiraSuggestions = TempoSuggestionBuilder.buildSuggestions(
             from: serverEvents + localActivityEvents,
             loggedWorklogs: allWorklogs,
             weekDateKeys: weekKeys
+        )
+        let calendarSuggestions = TempoSuggestionBuilder.buildCalendarSuggestions(
+            from: calendarEvents,
+            loggedWorklogs: allWorklogs,
+            weekDateKeys: weekKeys,
+            knownIssuesByKey: cachedIssuesByKey
+        )
+        let suggestionsByDate = TempoSuggestionBuilder.mergeSuggestions(
+            jira: jiraSuggestions,
+            calendar: calendarSuggestions
         )
         let updatedDays = target.days.map { day in
             TempoDayColumn(
@@ -705,13 +722,15 @@ public final class TempoViewModel {
         // Seed issue cache from already-loaded board tickets to avoid redundant Jira lookups.
         for ticket in knownTickets {
             if let numericID = Int(ticket.id) {
-                cachedIssuesByID[numericID] = TempoIssueSummary(
+                let summary = TempoIssueSummary(
                     id: numericID,
                     key: ticket.key,
                     summary: ticket.summary,
                     issueTypeName: ticket.issueTypeName,
                     statusName: ticket.status.name
                 )
+                cachedIssuesByID[numericID] = summary
+                cachedIssuesByKey[ticket.key.uppercased()] = summary
             }
         }
 
@@ -742,7 +761,7 @@ public final class TempoViewModel {
                 throw TempoClientError.decodingError("Current Jira user does not have an accountId.")
             }
 
-            // Start Jira activity suggestions fetch concurrently so it runs in parallel,
+            // Start Jira activity & @company Calendar fetches concurrently so both run in parallel
             // while allowing fast Tempo worklogs + schedule to render first.
             let activityTask = Task { () -> [TempoActivityEvent] in
                 (try? await jiraClient.fetchUserActivityEvents(
@@ -750,6 +769,16 @@ public final class TempoViewModel {
                     from: startKey,
                     to: endKey
                 )) ?? []
+            }
+            let weekEndExclusive = TempoWeekMath.isoCalendar.date(byAdding: .day, value: 7, to: firstDate) ?? lastDate
+            let calendarProvider = self.calendarProvider
+            let userEmail = config.email
+            let calendarTask = Task { () -> [TempoCalendarSourceEvent] in
+                await calendarProvider.fetchCompanyEvents(
+                    from: firstDate,
+                    to: weekEndExclusive,
+                    userEmail: userEmail
+                )
             }
 
             async let worklogsTask = tempoClient.fetchWorklogs(
@@ -773,6 +802,7 @@ public final class TempoViewModel {
                 if let fetched = try? await jiraClient.fetchIssueSummaries(byIDs: Array(missingIssueIDs)) {
                     for (id, summary) in fetched {
                         cachedIssuesByID[id] = summary
+                        cachedIssuesByKey[summary.key.uppercased()] = summary
                     }
                 }
             }
@@ -782,12 +812,25 @@ public final class TempoViewModel {
             }
             let worklogsByDate = Dictionary(grouping: enrichedWorklogs, by: \.startDate)
 
-            func makeSnapshot(serverEvents: [TempoActivityEvent]) -> TempoWeekSnapshot {
+            func makeSnapshot(
+                serverEvents: [TempoActivityEvent],
+                calendarEvents: [TempoCalendarSourceEvent]
+            ) -> TempoWeekSnapshot {
                 let combinedEvents = serverEvents + localActivityEvents
-                let suggestionsByDate = TempoSuggestionBuilder.buildSuggestions(
+                let jiraSuggestions = TempoSuggestionBuilder.buildSuggestions(
                     from: combinedEvents,
                     loggedWorklogs: enrichedWorklogs,
                     weekDateKeys: weekKeys
+                )
+                let calendarSuggestions = TempoSuggestionBuilder.buildCalendarSuggestions(
+                    from: calendarEvents,
+                    loggedWorklogs: enrichedWorklogs,
+                    weekDateKeys: weekKeys,
+                    knownIssuesByKey: cachedIssuesByKey
+                )
+                let suggestionsByDate = TempoSuggestionBuilder.mergeSuggestions(
+                    jira: jiraSuggestions,
+                    calendar: calendarSuggestions
                 )
                 let columns: [TempoDayColumn] = dates.map { date in
                     let key = TempoWeekMath.dateKey(for: date)
@@ -821,18 +864,28 @@ public final class TempoViewModel {
             // Phase 1: publish worklogs & schedule immediately (with any cached/local suggestions)
             guard activeLoadID == loadID else {
                 activityTask.cancel()
+                calendarTask.cancel()
                 return
             }
-            let initialSnapshot = makeSnapshot(serverEvents: serverActivityByWeek[startKey] ?? [])
+            let initialSnapshot = makeSnapshot(
+                serverEvents: serverActivityByWeek[startKey] ?? [],
+                calendarEvents: calendarEventsByWeek[startKey] ?? []
+            )
             weekCache[startKey] = initialSnapshot
             snapshot = initialSnapshot
             isLoading = false
 
-            // Phase 2: await Jira changelog/comment suggestions and merge them in
-            let serverEvents = await activityTask.value
+            // Phase 2: await Jira changelog/comment + @company Calendar events and merge them in
+            async let resolvedServerEvents = activityTask.value
+            async let resolvedCalendarEvents = calendarTask.value
+            let (serverEvents, calendarEvents) = await (resolvedServerEvents, resolvedCalendarEvents)
             guard activeLoadID == loadID else { return }
             serverActivityByWeek[startKey] = serverEvents
-            let enrichedSnapshot = makeSnapshot(serverEvents: serverEvents)
+            calendarEventsByWeek[startKey] = calendarEvents
+            let enrichedSnapshot = makeSnapshot(
+                serverEvents: serverEvents,
+                calendarEvents: calendarEvents
+            )
             weekCache[startKey] = enrichedSnapshot
             snapshot = enrichedSnapshot
             isLoadingSuggestions = false
@@ -860,10 +913,21 @@ public final class TempoViewModel {
         let weekKeys = Set(current.days.map(\.dateKey))
         let allWorklogs = current.days.flatMap(\.worklogs)
         let serverEvents = serverActivityByWeek[current.weekStart] ?? []
-        let suggestionsByDate = TempoSuggestionBuilder.buildSuggestions(
+        let calendarEvents = calendarEventsByWeek[current.weekStart] ?? []
+        let jiraSuggestions = TempoSuggestionBuilder.buildSuggestions(
             from: serverEvents + localActivityEvents,
             loggedWorklogs: allWorklogs,
             weekDateKeys: weekKeys
+        )
+        let calendarSuggestions = TempoSuggestionBuilder.buildCalendarSuggestions(
+            from: calendarEvents,
+            loggedWorklogs: allWorklogs,
+            weekDateKeys: weekKeys,
+            knownIssuesByKey: cachedIssuesByKey
+        )
+        let suggestionsByDate = TempoSuggestionBuilder.mergeSuggestions(
+            jira: jiraSuggestions,
+            calendar: calendarSuggestions
         )
         let updatedDays = current.days.map { day in
             TempoDayColumn(

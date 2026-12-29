@@ -4,6 +4,7 @@ import SwiftUI
 
 enum TempoStyle {
     static let jiraBlue = Color(red: 0.22, green: 0.56, blue: 0.96)
+    static let calendarRed = Color(red: 0.90, green: 0.30, blue: 0.28)
 }
 
 private struct ActiveWorklogMoveDrag: Equatable {
@@ -552,8 +553,10 @@ struct TempoWeekView: View {
                                                 date: day.date,
                                                 startTimeSeconds: suggestion.startTimeSeconds,
                                                 durationSeconds: suggestion.durationSeconds,
-                                                preselectedIssue: suggestion.issue,
-                                                initialDescription: suggestion.reasonSummary
+                                                preselectedIssue: suggestion.hasLinkedIssue ? suggestion.issue : nil,
+                                                initialDescription: suggestion.isCalendarEvent
+                                                    ? suggestion.displayTitle
+                                                    : suggestion.reasonSummary
                                             )
                                         },
                                         onDeleteWorklog: { worklog in

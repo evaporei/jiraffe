@@ -944,6 +944,134 @@ struct TempoTests {
         #expect(vm.displayDays[2].worklogs.count == 1)
         #expect(vm.displayDays[2].loggedSeconds == 3600)
     }
+
+    @Test("Filters @company calendar events, links Jira ticket keys, and suppresses logged meetings")
+    func companyCalendarFilteringAndSuggestions() throws {
+        let cal = TempoWeekMath.isoCalendar
+        let tue10 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 10, minute: 0)))
+        let tue11 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 11, minute: 0)))
+        let tue16 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 16, minute: 0)))
+        let tue17 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 17, minute: 0)))
+
+        let rawEvents: [TempoCalendarSourceEvent] = [
+            // Work calendar event with embedded Jira key
+            TempoCalendarSourceEvent(
+                id: "ev-sync",
+                title: "[Technical Sync] Rustaceans | CORELXP-895",
+                startDate: tue10,
+                endDate: tue11,
+                calendarTitle: "eva.pace@iseatz.com",
+                sourceTitle: "Google"
+            ),
+            // Work calendar solo block without ticket key
+            TempoCalendarSourceEvent(
+                id: "ev-busy",
+                title: "busy",
+                startDate: tue16,
+                endDate: tue17,
+                calendarTitle: "eva.pace@iseatz.com",
+                sourceTitle: "Google"
+            ),
+            // Personal iCloud event -> must be excluded when company calendar exists
+            TempoCalendarSourceEvent(
+                id: "ev-dentist",
+                title: "Dentist",
+                startDate: tue10,
+                endDate: tue11,
+                calendarTitle: "Personal",
+                sourceTitle: "iCloud"
+            ),
+            // Declined work event -> must be excluded
+            TempoCalendarSourceEvent(
+                id: "ev-declined",
+                title: "Optional All Hands",
+                startDate: tue10,
+                endDate: tue11,
+                calendarTitle: "eva.pace@iseatz.com",
+                sourceTitle: "Google",
+                isDeclined: true
+            ),
+            // All-day work event -> must be excluded
+            TempoCalendarSourceEvent(
+                id: "ev-allday",
+                title: "OOO",
+                startDate: tue10,
+                endDate: tue17,
+                calendarTitle: "eva.pace@iseatz.com",
+                sourceTitle: "Google",
+                isAllDay: true
+            )
+        ]
+
+        let filtered = CompanyCalendarFilter.filterCompanyEvents(rawEvents, userEmail: "eva.pace@iseatz.com")
+        #expect(filtered.map(\.id) == ["ev-sync", "ev-busy"])
+
+        // Fallback matching by attendee/organizer @company domain when account/calendar is renamed
+        let renamedEvents = [
+            TempoCalendarSourceEvent(
+                id: "ev-renamed",
+                title: "Design Review",
+                startDate: tue10,
+                endDate: tue11,
+                calendarTitle: "Work",
+                sourceTitle: "Google",
+                organizerEmail: "lead@iseatz.com"
+            ),
+            TempoCalendarSourceEvent(
+                id: "ev-personal",
+                title: "Gym",
+                startDate: tue16,
+                endDate: tue17,
+                calendarTitle: "Home",
+                sourceTitle: "iCloud",
+                organizerEmail: "me@gmail.com"
+            )
+        ]
+        let fallbackFiltered = CompanyCalendarFilter.filterCompanyEvents(renamedEvents, userEmail: "eva.pace@iseatz.com")
+        #expect(fallbackFiltered.map(\.id) == ["ev-renamed"])
+
+        // Build suggestions with known issue enrichment + worklog deduplication
+        let knownIssue = TempoIssueSummary(id: 895, key: "CORELXP-895", summary: "Rustaceans Meetings", issueTypeName: "Task")
+        let weekKeys: Set<String> = ["2026-12-28", "2026-12-29", "2026-12-30"]
+
+        let suggestions = TempoSuggestionBuilder.buildCalendarSuggestions(
+            from: filtered,
+            loggedWorklogs: [],
+            weekDateKeys: weekKeys,
+            knownIssuesByKey: ["CORELXP-895": knownIssue],
+            calendar: cal
+        )
+        let tueItems = try #require(suggestions["2026-12-29"])
+        #expect(tueItems.count == 2)
+        #expect(tueItems[0].isCalendarEvent)
+        #expect(tueItems[0].hasLinkedIssue)
+        #expect(tueItems[0].displayKey == "CORELXP-895")
+        #expect(tueItems[0].issue.id == 895)
+        #expect(tueItems[0].displayTitle == "[Technical Sync] Rustaceans | CORELXP-895")
+        #expect(tueItems[0].durationSeconds == 3600)
+
+        #expect(tueItems[1].isCalendarEvent)
+        #expect(!tueItems[1].hasLinkedIssue)
+        #expect(tueItems[1].displayTitle == "busy")
+
+        // Logging CORELXP-895 at 10:00 suppresses the matching calendar suggestion
+        let loggedSync = TempoWorklog(
+            id: 5001,
+            issueId: 895,
+            issue: knownIssue,
+            startDate: "2026-12-29",
+            startTimeSeconds: 10 * 3600,
+            timeSpentSeconds: 3600
+        )
+        let afterLogging = TempoSuggestionBuilder.buildCalendarSuggestions(
+            from: filtered,
+            loggedWorklogs: [loggedSync],
+            weekDateKeys: weekKeys,
+            knownIssuesByKey: ["CORELXP-895": knownIssue],
+            calendar: cal
+        )
+        #expect(afterLogging["2026-12-29"]?.map(\.displayTitle) == ["busy"])
+    }
 }
 
 private final class InMemoryTempoKeychain: KeychainTokenStore, @unchecked Sendable {

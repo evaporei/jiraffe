@@ -443,7 +443,7 @@ struct TempoWorklogCardView: View {
     }
 }
 
-// MARK: - Jira Activity Suggestion Card
+// MARK: - Jira Activity & Company Calendar Suggestion Card
 
 struct TempoSuggestionCardView: View {
     let suggestion: TempoSuggestion
@@ -457,19 +457,40 @@ struct TempoSuggestionCardView: View {
     @Environment(\.zoomMetrics) private var metrics
     @State private var isHovered = false
 
+    private var accentColor: Color {
+        suggestion.isCalendarEvent ? TempoStyle.calendarRed : TempoStyle.jiraBlue
+    }
+
+    private var iconName: String {
+        suggestion.isCalendarEvent ? "calendar" : "diamond.fill"
+    }
+
     private var browseURL: URL? {
-        baseURL.appendingPathComponent("browse").appendingPathComponent(suggestion.displayKey)
+        guard suggestion.hasLinkedIssue else { return nil }
+        return baseURL.appendingPathComponent("browse").appendingPathComponent(suggestion.displayKey)
     }
 
     private var tooltipText: String {
-        [
-            "Suggested · \(suggestion.displayKey) — \(suggestion.displayTitle)",
+        let header: String
+        if suggestion.isCalendarEvent {
+            header = suggestion.hasLinkedIssue
+                ? "Calendar · \(suggestion.displayTitle) (\(suggestion.displayKey))"
+                : "Calendar · \(suggestion.displayTitle)"
+        } else {
+            header = "Suggested · \(suggestion.displayKey) — \(suggestion.displayTitle)"
+        }
+        return [
+            header,
             "\(suggestion.formattedTimeRange) (\(suggestion.formattedDuration))",
             suggestion.reasonSummary
         ].joined(separator: "\n")
     }
 
     var body: some View {
+        let footerKey = suggestion.hasLinkedIssue
+            ? suggestion.displayKey
+            : (suggestion.isCalendarEvent ? "Calendar" : suggestion.displayKey)
+
         Button {
             isPopoverPresented = true
         } label: {
@@ -477,23 +498,26 @@ struct TempoSuggestionCardView: View {
                 title: suggestion.displayTitle,
                 subtitle: suggestion.reasonSummary,
                 showsSubtitle: cardHeight >= metrics.pt(76),
-                issueKey: suggestion.displayKey,
+                issueKey: footerKey,
                 durationText: suggestion.formattedDuration,
                 durationIsPrimary: false,
                 titleOpacity: 0.92,
                 cardHeight: cardHeight,
-                stripeColor: TempoStyle.jiraBlue.opacity(0.85),
-                backgroundColor: isHovered ? TempoStyle.jiraBlue.opacity(0.14) : TempoStyle.jiraBlue.opacity(0.08),
-                borderColor: isHovered || isPopoverPresented ? TempoStyle.jiraBlue.opacity(0.75) : TempoStyle.jiraBlue.opacity(0.42),
-                borderStyle: StrokeStyle(lineWidth: isHovered || isPopoverPresented ? 1.2 : 0.9, dash: [4, 3])
+                stripeColor: accentColor.opacity(0.88),
+                backgroundColor: isHovered ? accentColor.opacity(0.14) : accentColor.opacity(0.08),
+                borderColor: isHovered || isPopoverPresented ? accentColor.opacity(0.75) : accentColor.opacity(0.42),
+                borderStyle: StrokeStyle(
+                    lineWidth: isHovered || isPopoverPresented ? 1.2 : 0.9,
+                    dash: suggestion.isCalendarEvent ? [] : [4, 3]
+                )
             ) {
-                Image(systemName: "diamond.fill")
+                Image(systemName: iconName)
                     .font(metrics.font(9.5, weight: .semibold))
-                    .foregroundStyle(TempoStyle.jiraBlue)
+                    .foregroundStyle(accentColor)
             } footerIcon: {
-                Image(systemName: "diamond.fill")
+                Image(systemName: iconName)
                     .font(metrics.font(9, weight: .semibold))
-                    .foregroundStyle(TempoStyle.jiraBlue)
+                    .foregroundStyle(accentColor)
             }
         }
         .buttonStyle(.plain)
@@ -508,17 +532,21 @@ struct TempoSuggestionCardView: View {
                     isPopoverPresented = false
                     onLogTime()
                 }
-                Divider()
+                if suggestion.hasLinkedIssue {
+                    Divider()
+                }
             }
-            Button("Open \(suggestion.displayKey) in Tab") {
-                onOpenTicket(suggestion.issue)
-            }
-            Button("Copy Issue Key") {
-                copyTextToPasteboard(suggestion.displayKey)
-            }
-            if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                Button("Open in Browser") {
-                    NSWorkspace.shared.open(browseURL)
+            if suggestion.hasLinkedIssue {
+                Button("Open \(suggestion.displayKey) in Tab") {
+                    onOpenTicket(suggestion.issue)
+                }
+                Button("Copy Issue Key") {
+                    copyTextToPasteboard(suggestion.displayKey)
+                }
+                if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
+                    Button("Open in Browser") {
+                        NSWorkspace.shared.open(browseURL)
+                    }
                 }
             }
         }
@@ -528,19 +556,21 @@ struct TempoSuggestionCardView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
-                    Image(systemName: "diamond.fill")
+                    Image(systemName: iconName)
                         .font(.system(size: 9, weight: .semibold))
-                    Text("Suggested")
+                    Text(suggestion.isCalendarEvent ? "Calendar" : "Suggested")
                         .font(.system(size: 10.5, weight: .semibold))
                 }
-                .foregroundStyle(TempoStyle.jiraBlue)
+                .foregroundStyle(accentColor)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
-                .background(TempoStyle.jiraBlue.opacity(0.14), in: Capsule())
+                .background(accentColor.opacity(0.14), in: Capsule())
 
-                Text(suggestion.displayKey)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                if suggestion.hasLinkedIssue {
+                    Text(suggestion.displayKey)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
 
                 Spacer()
 
@@ -562,7 +592,17 @@ struct TempoSuggestionCardView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if !suggestion.events.isEmpty {
+            if suggestion.isCalendarEvent, let calTitle = suggestion.calendarTitle, !calTitle.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(calTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else if !suggestion.events.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Detected Jira Activity")
@@ -596,21 +636,23 @@ struct TempoSuggestionCardView: View {
                     .controlSize(.small)
                 }
 
-                Button {
-                    isPopoverPresented = false
-                    onOpenTicket(suggestion.issue)
-                } label: {
-                    Label("Open Ticket", systemImage: "arrow.up.right.square")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
-                    Button("Browser") {
-                        NSWorkspace.shared.open(browseURL)
+                if suggestion.hasLinkedIssue {
+                    Button {
+                        isPopoverPresented = false
+                        onOpenTicket(suggestion.issue)
+                    } label: {
+                        Label("Open Ticket", systemImage: "arrow.up.right.square")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+
+                    if let browseURL, JiraConfig.isAllowedExternalURL(browseURL) {
+                        Button("Browser") {
+                            NSWorkspace.shared.open(browseURL)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
             }
         }
