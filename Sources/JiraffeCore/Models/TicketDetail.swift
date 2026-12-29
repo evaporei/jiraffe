@@ -485,6 +485,17 @@ public struct TicketDetail: Sendable, Equatable, Identifiable, Codable {
         dynamicFields.filter { !$0.hasValue }
     }
 
+    public var commentsNewestFirst: [TicketComment] {
+        comments.enumerated().sorted { lhs, rhs in
+            switch (lhs.element.created, rhs.element.created) {
+            case let (l?, r?) where l != r:
+                return l > r
+            default:
+                return lhs.offset > rhs.offset
+            }
+        }.map(\.element)
+    }
+
     public func updating(
         summary: String? = nil,
         status: TicketStatus? = nil,

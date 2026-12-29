@@ -590,17 +590,22 @@ struct TicketDetailView: View {
                 linkedWorkItemsCard(linkedIssues)
             }
 
-            // Comments + New Comment Composer
-            let comments = entry.detail?.comments ?? []
+            // New Comment Composer + Comments (newest first, matching Jira web)
+            let comments = entry.detail?.commentsNewestFirst ?? []
             detailCard(title: "Comments (\(comments.count))", systemImage: "bubble.left.and.bubble.right") {
                 VStack(alignment: .leading, spacing: metrics.pt(14)) {
+                    commentComposer
+
                     if comments.isEmpty {
                         if entry.detail != nil {
+                            Divider()
                             Text("No comments yet.")
                                 .font(metrics.callout)
                                 .foregroundStyle(.tertiary)
                         }
                     } else {
+                        Divider()
+
                         ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
                             commentRowView(comment)
                                 .id("comment-\(comment.id)")
@@ -610,10 +615,6 @@ struct TicketDetailView: View {
                             }
                         }
                     }
-
-                    Divider()
-
-                    commentComposer
                 }
             }
             .id("comments-section")

@@ -506,4 +506,25 @@ struct TicketDetailTests {
         ])
         #expect(TicketFindHelper.findMatches(in: detail, query: "   ").isEmpty)
     }
+
+    @Test("Orders comments newest-first for display and Cmd+F reading order")
+    func ordersCommentsNewestFirst() {
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = Date(timeIntervalSince1970: 1_700_005_000)
+        let detail = TicketDetail(
+            id: "2",
+            key: "DEMO-2",
+            summary: "Ordering check",
+            issueTypeName: "Task",
+            status: TicketStatus(name: "Open", category: .todo),
+            comments: [
+                TicketComment(id: "old", created: older, blocks: [.paragraph(id: "p1", markdown: "First ping")]),
+                TicketComment(id: "new", created: newer, blocks: [.paragraph(id: "p2", markdown: "Latest ping")])
+            ]
+        )
+
+        #expect(detail.commentsNewestFirst.map(\.id) == ["new", "old"])
+        let matches = TicketFindHelper.findMatches(in: detail, query: "ping")
+        #expect(matches.map(\.scrollTargetID) == ["comment-new", "comment-old"])
+    }
 }

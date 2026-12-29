@@ -90,8 +90,8 @@ public enum TicketFindHelper {
             )
         }
 
-        // 6. Comments
-        for comment in detail.comments {
+        // 6. Comments (newest first, matching visual order on ticket page)
+        for comment in detail.commentsNewestFirst {
             var parts: [String] = []
             if let author = comment.author?.displayName {
                 parts.append(author)
