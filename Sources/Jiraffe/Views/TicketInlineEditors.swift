@@ -40,10 +40,14 @@ struct StatusEditorPopover: View {
                     .foregroundStyle(.secondary)
                     .padding(10)
             } else if transitions.count <= 14 {
-                transitionList
+                VStack(alignment: .leading, spacing: 2) {
+                    transitionRows
+                }
             } else {
                 ScrollView {
-                    transitionList
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        transitionRows
+                    }
                 }
                 .frame(height: 340)
             }
@@ -63,25 +67,22 @@ struct StatusEditorPopover: View {
         }
     }
 
-    private var transitionList: some View {
-        LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(transitions) { transition in
-                let isCurrent = transition.toStatus.name.caseInsensitiveCompare(currentStatusName) == .orderedSame
-                PopoverOptionRow(isSelected: isCurrent) {
-                    HStack(spacing: 6) {
-                        StatusBadgeView(status: transition.toStatus)
-                        if transition.requiresPrompt && !isCurrent {
-                            Image(systemName: "rectangle.and.pencil.and.ellipsis")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .help("Requires fields before transitioning")
-                        }
+    private var transitionRows: some View {
+        ForEach(transitions) { transition in
+            let isCurrent = transition.toStatus.name.caseInsensitiveCompare(currentStatusName) == .orderedSame
+            PopoverOptionRow(isSelected: isCurrent) {
+                HStack(spacing: 6) {
+                    StatusBadgeView(status: transition.toStatus, showsTooltip: false)
+                    if transition.requiresPrompt && !isCurrent {
+                        Image(systemName: "rectangle.and.pencil.and.ellipsis")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                     }
-                } action: {
-                    dismiss()
-                    if !isCurrent {
-                        onSelect(transition)
-                    }
+                }
+            } action: {
+                dismiss()
+                if !isCurrent {
+                    onSelect(transition)
                 }
             }
         }

@@ -123,7 +123,7 @@ struct TicketRowView: View {
                 onActivate: onSelect
             ) { isCellHovered in
                 HStack(spacing: metrics.pt(4)) {
-                    StatusBadgeView(status: ticket.status)
+                    StatusBadgeView(status: ticket.status, showsTooltip: false)
                     if isCellHovered || showStatusPopover {
                         Image(systemName: "chevron.up.chevron.down")
                             .font(metrics.font(8.5, weight: .semibold))
@@ -446,7 +446,7 @@ private struct InlineEditableCellButton<Label: View, PopoverContent: View>: View
     var body: some View {
         Button {
             onActivate()
-            isPresented = true
+            isPresented.toggle()
         } label: {
             label(isHovered)
                 .padding(.horizontal, horizontalPadding)
@@ -466,11 +466,12 @@ private struct InlineEditableCellButton<Label: View, PopoverContent: View>: View
 
 struct StatusBadgeView: View {
     let status: TicketStatus
+    var showsTooltip: Bool = true
 
     @Environment(\.zoomMetrics) private var metrics
 
     var body: some View {
-        Text(status.name)
+        let badge = Text(status.name)
             .font(metrics.font(11, weight: .semibold))
             .foregroundStyle(status.accentColor)
             .lineLimit(1)
@@ -478,7 +479,12 @@ struct StatusBadgeView: View {
             .padding(.horizontal, metrics.pt(8))
             .padding(.vertical, metrics.pt(3))
             .background(status.badgeBackground(), in: Capsule())
-            .help(status.name)
+
+        if showsTooltip {
+            badge.help(status.name)
+        } else {
+            badge
+        }
     }
 }
 

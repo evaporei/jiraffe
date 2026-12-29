@@ -19,8 +19,6 @@ struct TicketInspectorColumnView: View {
     @State private var showMoreDetails = false
     @State private var draggedFieldID: String?
     @State private var dropTargetFieldID: String?
-    @State private var showStatusPopover = false
-    @State private var isStatusHovered = false
     @State private var activeEditorFieldID: String?
 
     private var status: TicketStatus? {
@@ -88,64 +86,32 @@ struct TicketInspectorColumnView: View {
                 }
 
                 if let status {
-                    VStack(alignment: .leading, spacing: metrics.pt(4)) {
-                        HStack(spacing: metrics.pt(6)) {
-                            Text("Status")
-                                .font(metrics.font(11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            if updatingFieldIDs.contains("status") {
-                                ProgressView().controlSize(.mini)
-                            }
-                        }
-
-                        Button {
-                            showStatusPopover = true
-                        } label: {
-                            HStack(spacing: metrics.pt(5)) {
-                                StatusBadgeView(status: status)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(metrics.font(9, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .opacity(isStatusHovered || showStatusPopover ? 1 : 0.45)
-                            }
-                            .padding(.vertical, metrics.pt(2))
-                            .padding(.horizontal, metrics.pt(3))
-                            .background(
-                                (isStatusHovered || showStatusPopover) ? Color.primary.opacity(0.06) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: metrics.pt(6))
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { isStatusHovered = $0 }
-                        .popover(isPresented: $showStatusPopover, arrowEdge: .leading) {
-                            StatusEditorPopover(
-                                currentStatusName: status.name,
-                                fetchTransitions: {
-                                    try await boardViewModel.fetchTransitions(for: ticketKey)
-                                },
-                                onSelect: { transition in
-                                    if transition.requiresPrompt {
-                                        pendingTransitionPrompt = PendingTransitionPrompt(
-                                            ticketKey: ticketKey,
-                                            ticketSummary: summary,
-                                            currentStatus: status,
-                                            transition: transition
+                    InspectorStatusSectionView(
+                        status: status,
+                        isUpdating: updatingFieldIDs.contains("status"),
+                        fetchTransitions: {
+                            try await boardViewModel.fetchTransitions(for: ticketKey)
+                        },
+                        onSelectTransition: { transition in
+                            if transition.requiresPrompt {
+                                pendingTransitionPrompt = PendingTransitionPrompt(
+                                    ticketKey: ticketKey,
+                                    ticketSummary: summary,
+                                    currentStatus: status,
+                                    transition: transition
+                                )
+                            } else {
+                                Task {
+                                    if await detailStore.updateStatus(key: ticketKey, transition: transition) {
+                                        boardViewModel.applyExternalTicketEdit(
+                                            key: ticketKey,
+                                            status: transition.toStatus
                                         )
-                                    } else {
-                                        Task {
-                                            if await detailStore.updateStatus(key: ticketKey, transition: transition) {
-                                                boardViewModel.applyExternalTicketEdit(
-                                                    key: ticketKey,
-                                                    status: transition.toStatus
-                                                )
-                                            }
-                                        }
                                     }
                                 }
-                            )
+                            }
                         }
-                    }
+                    )
                     Divider()
                 }
 
@@ -941,6 +907,66 @@ private struct PullRequestRowView: View {
             return "\(source) → \(destination)"
         }
         return source
+    }
+}
+
+// MARK: - Isolated Inspector Status Control
+
+/// Isolates hover & popover state from the 1,000-line `TicketInspectorColumnView`, gives the entire
+/// Status row a full-width click target, and disables nested `.help` tooltips inside the button so
+/// macOS hit-testing opens the transitions popover reliably on the first click.
+private struct InspectorStatusSectionView: View {
+    let status: TicketStatus
+    let isUpdating: Bool
+    let fetchTransitions: () async throws -> [JiraTransition]
+    let onSelectTransition: (JiraTransition) -> Void
+
+    @Environment(\.zoomMetrics) private var metrics
+    @State private var showStatusPopover = false
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: metrics.pt(4)) {
+            HStack(spacing: metrics.pt(6)) {
+                Text("Status")
+                    .font(metrics.font(11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                if isUpdating {
+                    ProgressView().controlSize(.mini)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Button {
+                showStatusPopover.toggle()
+            } label: {
+                HStack(spacing: metrics.pt(6)) {
+                    StatusBadgeView(status: status, showsTooltip: false)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(metrics.font(9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .opacity(isHovered || showStatusPopover ? 1 : 0.55)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, metrics.pt(4))
+                .padding(.horizontal, metrics.pt(5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    (isHovered || showStatusPopover) ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+        }
+        .popover(isPresented: $showStatusPopover, arrowEdge: .leading) {
+            StatusEditorPopover(
+                currentStatusName: status.name,
+                fetchTransitions: fetchTransitions,
+                onSelect: onSelectTransition
+            )
+        }
     }
 }
 
