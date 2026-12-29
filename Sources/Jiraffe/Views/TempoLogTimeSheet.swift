@@ -126,7 +126,7 @@ struct TempoLogTimeSheet: View {
     }
 
     private var canSubmit: Bool {
-        (isEditing || selectedIssue != nil) && parsedDurationSeconds != nil && !isSubmitting
+        selectedIssue != nil && parsedDurationSeconds != nil && !isSubmitting
     }
 
     var body: some View {
@@ -178,19 +178,17 @@ struct TempoLogTimeSheet: View {
                         .buttonStyle(.plain)
                         .help(isFav ? "Remove from Favorites" : "Add to Favorites")
 
-                        if !isEditing {
-                            Button {
-                                selectedIssue = nil
-                                issueQuery = ""
-                                remoteResults = []
-                                isIssueSearchFocused = true
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Change issue")
+                        Button {
+                            selectedIssue = nil
+                            issueQuery = ""
+                            remoteResults = []
+                            isIssueSearchFocused = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.plain)
+                        .help("Change issue")
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -565,7 +563,7 @@ struct TempoLogTimeSheet: View {
     }
 
     private func submit() {
-        guard let seconds = parsedDurationSeconds else { return }
+        guard let seconds = parsedDurationSeconds, let issue = selectedIssue else { return }
         errorMessage = nil
         isSubmitting = true
 
@@ -575,16 +573,13 @@ struct TempoLogTimeSheet: View {
                 if let existing = draft.editingWorklog {
                     result = try await viewModel.updateWorklog(
                         existing,
+                        issue: issue,
                         date: date,
                         startTimeSeconds: startTimeSeconds,
                         timeSpentSeconds: seconds,
                         description: descriptionText
                     )
                 } else {
-                    guard let issue = selectedIssue else {
-                        isSubmitting = false
-                        return
-                    }
                     result = try await viewModel.logWorklog(
                         issue: issue,
                         date: date,

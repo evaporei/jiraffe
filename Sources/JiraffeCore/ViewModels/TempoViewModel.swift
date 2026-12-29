@@ -416,6 +416,25 @@ public final class TempoViewModel {
         }
 
         // Resolve numeric Jira issueId if needed (e.g. from a local view event before detail load)
+        let resolvedIssue = try await resolveNumericIssue(issue, using: jiraClient)
+
+        let rawCreated = try await tempoClient.createWorklog(
+            authorAccountId: accountId,
+            issueId: resolvedIssue.id,
+            startDate: startDateKey,
+            startTimeSeconds: clampedStart,
+            timeSpentSeconds: clampedDuration,
+            description: normalizedDesc
+        )
+        let enriched = rawCreated.withIssue(resolvedIssue)
+        insertWorklogIntoCache(enriched)
+        return enriched
+    }
+
+    private func resolveNumericIssue(
+        _ issue: TempoIssueSummary,
+        using jiraClient: JiraClient
+    ) async throws -> TempoIssueSummary {
         var resolvedIssue = issue
         if resolvedIssue.id <= 0 {
             let matches = try await jiraClient.searchIssues(query: issue.key, maxResults: 1)
@@ -444,25 +463,15 @@ public final class TempoViewModel {
                 persistenceStore.saveTempoFavorites(favoriteIssues)
             }
         }
-
-        let rawCreated = try await tempoClient.createWorklog(
-            authorAccountId: accountId,
-            issueId: resolvedIssue.id,
-            startDate: startDateKey,
-            startTimeSeconds: clampedStart,
-            timeSpentSeconds: clampedDuration,
-            description: normalizedDesc
-        )
-        let enriched = rawCreated.withIssue(resolvedIssue)
-        insertWorklogIntoCache(enriched)
-        return enriched
+        return resolvedIssue
     }
 
-    /// Updates an existing Tempo worklog's date, start time, duration, or description optimistically,
+    /// Updates an existing Tempo worklog's issue, date, start time, duration, or description optimistically,
     /// rolling back if Tempo rejects the update.
     @discardableResult
     public func updateWorklog(
         _ existing: TempoWorklog,
+        issue: TempoIssueSummary? = nil,
         date: Date? = nil,
         startTimeSeconds: Int,
         timeSpentSeconds: Int,
@@ -474,10 +483,13 @@ public final class TempoViewModel {
         let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedDesc = (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
 
+        let optimisticIssue = issue ?? existing.issue
+        let optimisticIssueId = (issue?.id).flatMap { $0 > 0 ? $0 : nil } ?? existing.issueId
+
         let optimistic = TempoWorklog(
             id: existing.id,
-            issueId: existing.issueId,
-            issue: existing.issue,
+            issueId: optimisticIssueId,
+            issue: optimisticIssue,
             startDate: newDateKey,
             startTimeSeconds: clampedStart,
             timeSpentSeconds: clampedDuration,
@@ -486,6 +498,9 @@ public final class TempoViewModel {
         )
 
         if demoMode {
+            if let optimisticIssue, optimisticIssue.id > 0 {
+                cachedIssuesByID[optimisticIssue.id] = optimisticIssue
+            }
             if newDateKey != existing.startDate {
                 removeWorklogFromCache(id: existing.id, startDate: existing.startDate)
             }
@@ -525,16 +540,27 @@ public final class TempoViewModel {
                 throw TempoClientError.decodingError("Current Jira user does not have an accountId.")
             }
 
+            let targetIssue: TempoIssueSummary?
+            let targetIssueId: Int
+            if let requestedIssue = issue {
+                let resolved = try await resolveNumericIssue(requestedIssue, using: jiraClient)
+                targetIssue = resolved
+                targetIssueId = resolved.id
+            } else {
+                targetIssue = existing.issue
+                targetIssueId = existing.issueId
+            }
+
             let rawUpdated = try await tempoClient.updateWorklog(
                 id: existing.id,
                 authorAccountId: accountId,
-                issueId: existing.issueId,
+                issueId: targetIssueId,
                 startDate: newDateKey,
                 startTimeSeconds: clampedStart,
                 timeSpentSeconds: clampedDuration,
                 description: normalizedDesc
             )
-            let resolvedIssue = existing.issue ?? cachedIssuesByID[rawUpdated.issueId]
+            let resolvedIssue = targetIssue ?? cachedIssuesByID[rawUpdated.issueId]
             let enriched = rawUpdated.withIssue(resolvedIssue)
             if enriched.startDate != existing.startDate {
                 removeWorklogFromCache(id: existing.id, startDate: existing.startDate)

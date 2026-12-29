@@ -945,6 +945,174 @@ struct TempoTests {
         #expect(vm.displayDays[2].loggedSeconds == 3600)
     }
 
+    @Test("TempoViewModel.updateWorklog can change the worklog's Jira ticket (resolving numeric issueId if needed)")
+    @MainActor
+    func updateWorklogChangesIssueAndResolvesID() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tempo-reissue-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let envURL = tempDir.appendingPathComponent(".env")
+        try """
+        JIRA_BASE_URL=https://demo.atlassian.net
+        JIRA_EMAIL=dev@example.com
+        JIRA_BOARD_ID=42
+        ATTLASIAN_API_KEY=jira-key
+        TEMPO_API_TOKEN=tempo-key
+        """.write(to: envURL, atomically: true, encoding: .utf8)
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: envURL,
+            keychain: InMemoryTempoKeychain(),
+            tempoKeychain: InMemoryTempoKeychain(),
+            defaultsSuiteName: "com.jiraffe.tests.tempo.reissue.\(UUID().uuidString)"
+        )
+
+        let calendar = TempoWeekMath.isoCalendar
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12)))
+
+        let transport = MockTempoTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/myself" {
+                return (#"{"accountId": "acc-42", "displayName": "Ada Leafelace"}"#, 200)
+            }
+            if url.path == "/4/worklogs/user/acc-42" {
+                return (
+                    """
+                    {
+                      "metadata": {},
+                      "results": [
+                        {
+                          "tempoWorklogId": 811,
+                          "issue": { "id": 1001 },
+                          "timeSpentSeconds": 3600,
+                          "startDate": "2026-12-28",
+                          "startTime": "09:00:00",
+                          "description": "Original task"
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/user-schedule/acc-42" {
+                return (
+                    """
+                    {
+                      "results": [
+                        { "date": "2026-12-28", "requiredSeconds": 28800, "type": "WORKING_DAY" }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/rest/api/3/search/jql" {
+                let query = url.query?.removingPercentEncoding ?? ""
+                if query.contains("expand=changelog") {
+                    return (#"{"issues": []}"#, 200)
+                }
+                if query.contains("DEMO-202") {
+                    return (
+                        """
+                        {
+                          "issues": [
+                            {
+                              "id": "2002",
+                              "key": "DEMO-202",
+                              "fields": {
+                                "summary": "New target ticket",
+                                "issuetype": { "name": "Bug" },
+                                "status": { "name": "In Progress" }
+                              }
+                            }
+                          ]
+                        }
+                        """,
+                        200
+                    )
+                }
+                return (
+                    """
+                    {
+                      "issues": [
+                        {
+                          "id": "1001",
+                          "key": "DEMO-101",
+                          "fields": {
+                            "summary": "Original ticket",
+                            "issuetype": { "name": "Story" },
+                            "status": { "name": "In Progress" }
+                          }
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/worklogs/811", request.httpMethod == "PUT" {
+                let body = try #require(request.httpBody)
+                let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                #expect(payload["issueId"] as? Int == 2002)
+                #expect(payload["description"] as? String == "Moved to bug")
+                return (
+                    """
+                    {
+                      "tempoWorklogId": 811,
+                      "issue": { "id": 2002 },
+                      "timeSpentSeconds": 5400,
+                      "billableSeconds": 5400,
+                      "startDate": "2026-12-28",
+                      "startTime": "10:00:00",
+                      "description": "Moved to bug"
+                    }
+                    """,
+                    200
+                )
+            }
+            return ("{}", 404)
+        }
+
+        let vm = TempoViewModel(
+            initialDate: monday,
+            credentialProvider: provider,
+            persistenceStore: .disabled,
+            transport: transport
+        )
+        await vm.refresh()
+
+        let original = try #require(vm.displayDays[0].worklogs.first)
+        #expect(original.issueId == 1001)
+        #expect(original.displayKey == "DEMO-101")
+
+        // Pass an issue summary with id == 0 to verify numeric Jira ID resolution too
+        let unresolvedTarget = TempoIssueSummary(
+            id: 0,
+            key: "DEMO-202",
+            summary: "New target ticket",
+            issueTypeName: "Bug"
+        )
+        let updated = try await vm.updateWorklog(
+            original,
+            issue: unresolvedTarget,
+            date: monday,
+            startTimeSeconds: 10 * 3600,
+            timeSpentSeconds: 5400,
+            description: "Moved to bug"
+        )
+
+        #expect(updated.issueId == 2002)
+        #expect(updated.displayKey == "DEMO-202")
+        #expect(updated.issue?.summary == "New target ticket")
+        let cached = try #require(vm.displayDays[0].worklogs.first)
+        #expect(cached.issueId == 2002)
+        #expect(cached.displayKey == "DEMO-202")
+        #expect(cached.timeSpentSeconds == 5400)
+    }
+
     @Test("Filters @company calendar events, links Jira ticket keys, and suppresses logged meetings")
     func companyCalendarFilteringAndSuggestions() throws {
         let cal = TempoWeekMath.isoCalendar
