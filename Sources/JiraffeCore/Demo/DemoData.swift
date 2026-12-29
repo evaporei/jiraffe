@@ -182,7 +182,7 @@ public enum DemoData {
         )
     }
 
-    public static func makeTicketDetails(now: Date = Date()) -> [TicketDetail] {
+    public static func makeTicketDetails(now: Date = Date(), snapshot: BoardSnapshot? = nil) -> [TicketDetail] {
         let hour: TimeInterval = 3_600
         let day: TimeInterval = 86_400
 
@@ -398,8 +398,8 @@ public enum DemoData {
         var details: [TicketDetail] = [jrf404, jrf512, ops911]
         let existingKeys = Set(details.map(\.key))
 
-        let snapshot = makeSnapshot(now: now)
-        for section in snapshot.sections {
+        let resolvedSnapshot = snapshot ?? makeSnapshot(now: now)
+        for section in resolvedSnapshot.sections {
             for ticket in section.tickets where !existingKeys.contains(ticket.key) {
                 details.append(
                     TicketDetail(
@@ -624,35 +624,24 @@ public enum DemoData {
         tempoViewModel: TempoViewModel
     ) {
         let snapshot = makeSnapshot()
-        let details = makeTicketDetails()
-        let transport = DemoHTTPTransport(snapshot: snapshot)
+        let details = makeTicketDetails(snapshot: snapshot)
+        let transport = DemoHTTPTransport()
 
+        let ticketsByKey = Dictionary(
+            uniqueKeysWithValues: snapshot.sections.flatMap(\.tickets).map { ($0.key, $0) }
+        )
         let tempoTab = SidebarTab.tempoTab()
         let boardTab = SidebarTab.boardTab(
             boardId: snapshot.board.id,
             title: snapshot.board.name,
             subtitle: snapshot.board.projectKey
         )
+        let initialTicketTabs = ["JRF-404", "JRF-512", "OPS-911"].compactMap { key -> SidebarTab? in
+            guard let ticket = ticketsByKey[key] else { return nil }
+            return SidebarTab.ticketTab(from: ticket)
+        }
         let tabStore = TabWorkspaceStore(
-            initialTabs: [
-                tempoTab,
-                boardTab,
-                SidebarTab.ticketTab(
-                    key: "JRF-404",
-                    summary: "Production giraffe height overflows u8 on tall acacia trees",
-                    issueTypeName: "Bug"
-                ),
-                SidebarTab.ticketTab(
-                    key: "JRF-512",
-                    summary: "Stop blaming DNS when it is actually DNS",
-                    issueTypeName: "Story"
-                ),
-                SidebarTab.ticketTab(
-                    key: "OPS-911",
-                    summary: "PagerDuty woke everyone up because a giraffe sneezed",
-                    issueTypeName: "Bug"
-                )
-            ],
+            initialTabs: [tempoTab, boardTab] + initialTicketTabs,
             persistenceStore: .disabled
         )
         tabStore.select(boardTab.id)
@@ -677,12 +666,6 @@ public enum DemoData {
 }
 
 private final class DemoHTTPTransport: HTTPTransport, @unchecked Sendable {
-    private let snapshot: BoardSnapshot
-
-    init(snapshot: BoardSnapshot) {
-        self.snapshot = snapshot
-    }
-
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url ?? DemoData.demoBaseURL
         let path = url.path

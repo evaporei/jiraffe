@@ -409,33 +409,12 @@ struct TempoLogTimeSheet: View {
 
             // 3. Description
             VStack(alignment: .leading, spacing: 5) {
-                Text("Description")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $descriptionText)
-                        .font(.callout)
-                        .scrollContentBackground(.hidden)
-                        .padding(6)
-                        .frame(minHeight: 74, maxHeight: 110)
-
-                    if descriptionText.isEmpty {
-                        Text("What did you work on? (optional)")
-                            .font(.callout)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .background(
-                    Color(nsColor: .textBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                PopoverHeader(title: "Description")
+                PlaceholderTextEditor(
+                    text: $descriptionText,
+                    placeholder: "What did you work on? (optional)",
+                    minHeight: 74,
+                    maxHeight: 110
                 )
             }
 

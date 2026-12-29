@@ -257,10 +257,6 @@ public struct TempoDayColumn: Sendable, Identifiable, Equatable, Codable {
     public var isNonWorkingDay: Bool {
         requiredSeconds == 0
     }
-
-    public var isHoliday: Bool {
-        dayType.uppercased().contains("HOLIDAY")
-    }
 }
 
 public struct TempoWeekSnapshot: Sendable, Equatable, Codable {
@@ -290,18 +286,6 @@ public struct TempoWeekSnapshot: Sendable, Equatable, Codable {
 
     public var totalRequiredSeconds: Int {
         days.reduce(0) { $0 + $1.requiredSeconds }
-    }
-
-    public var totalSuggestedSeconds: Int {
-        days.reduce(0) { $0 + $1.suggestedSeconds }
-    }
-
-    public var totalWorklogCount: Int {
-        days.reduce(0) { $0 + $1.worklogs.count }
-    }
-
-    public var totalSuggestionCount: Int {
-        days.reduce(0) { $0 + $1.suggestions.count }
     }
 
     public var sidebarBadgeText: String {
@@ -395,11 +379,7 @@ public enum TempoDurationFormatter {
 
     /// Formats wall-clock seconds since midnight as `HH:mm:00` for Tempo REST API v4.
     public static func formatClockForAPI(secondsFromMidnight: Int) -> String {
-        let clamped = max(0, min(86_340, secondsFromMidnight))
-        let totalMinutes = clamped / 60
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-        return String(format: "%02d:%02d:00", hours, minutes)
+        "\(formatClock(secondsFromMidnight: min(86_340, secondsFromMidnight))):00"
     }
 
     /// Parses user-entered duration strings (`"1h 30m"`, `"1.5h"`, `"45m"`, `"1:30"`, `"2h"`, `"90"`)

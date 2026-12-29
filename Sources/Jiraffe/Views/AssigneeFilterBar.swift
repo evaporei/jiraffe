@@ -284,41 +284,21 @@ private struct StatusFilterPillButton: View {
     }
 
     private var accentColor: Color {
-        if option.status.isBlocked {
-            return .red
-        }
-        switch option.status.category {
-        case .todo:
-            return Color(nsColor: .secondaryLabelColor)
-        case .inProgress:
-            return .blue
-        case .done:
-            return .green
-        }
+        option.status.accentColor
     }
 
     private var foregroundColor: Color {
-        if isExcluded {
-            return Color(nsColor: .secondaryLabelColor)
-        }
-        return accentColor
+        isExcluded ? Color(nsColor: .secondaryLabelColor) : accentColor
     }
 
     private var backgroundColor: Color {
         if isExcluded {
             return Color.red.opacity(isHovered ? 0.14 : 0.08)
         }
-        if option.status.isBlocked {
-            return Color.red.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
-        }
-        switch option.status.category {
-        case .todo:
-            return Color(nsColor: .quaternaryLabelColor).opacity(isSelected ? 0.55 : (isHovered ? 0.42 : 0.3))
-        case .inProgress:
-            return Color.blue.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
-        case .done:
-            return Color.green.opacity(isSelected ? 0.22 : (isHovered ? 0.16 : 0.11))
-        }
+        return option.status.badgeBackground(
+            opacity: isSelected ? 0.22 : (isHovered ? 0.16 : 0.11),
+            todoOpacity: isSelected ? 0.55 : (isHovered ? 0.42 : 0.30)
+        )
     }
 
     private var borderColor: Color {
@@ -357,28 +337,18 @@ private struct FloatingAssigneeTooltipView: View {
     }
 
     var body: some View {
-        HStack(spacing: metrics.pt(6)) {
-            Text(name)
-                .font(metrics.font(11.5, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+        HoverTooltipPill(cornerRadius: 6, horizontalPadding: 9, verticalPadding: 5) {
+            HStack(spacing: metrics.pt(6)) {
+                Text(name)
+                    .font(metrics.font(11.5, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
 
-            Text("\(issueCount)")
-                .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.7))
+                Text("\(issueCount)")
+                    .font(metrics.font(10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+            }
         }
-        .padding(.horizontal, metrics.pt(9))
-        .padding(.vertical, metrics.pt(5))
-        .background(
-            RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
-                .fill(Color(red: 0.11, green: 0.13, blue: 0.17).opacity(0.95))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: metrics.pt(6), style: .continuous)
-                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 3)
-        .fixedSize()
         .background(
             GeometryReader { geo in
                 Color.clear

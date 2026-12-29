@@ -166,17 +166,11 @@ struct LabelsEditorPopover: View {
 
             Divider()
 
-            HStack {
-                if !labels.isEmpty {
-                    Button("Clear All") {
-                        labels.removeAll()
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                }
-                Spacer()
-                Button("Save") {
+            EditorPopoverFooter(
+                clearTitle: "Clear All",
+                showsClear: !labels.isEmpty,
+                onClear: { labels.removeAll() },
+                onSave: {
                     if !normalizedQuery.isEmpty,
                        currentSuggestions.first(where: { $0.caseInsensitiveCompare(normalizedQuery) == .orderedSame }) != nil
                         || canCreateTypedLabel
@@ -186,9 +180,7 @@ struct LabelsEditorPopover: View {
                     dismiss()
                     onSave(labels)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
+            )
         }
         .padding(12)
         .frame(width: 285)
@@ -237,6 +229,7 @@ struct SingleOptionEditorPopover: View {
     let title: String
     let options: [DynamicFieldOption]
     let selectedID: String?
+    var allowsClear: Bool = true
     let onSelect: (DynamicFieldOption?) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -285,7 +278,7 @@ struct SingleOptionEditorPopover: View {
 
     private func optionRows(_ visibleOptions: [DynamicFieldOption]) -> some View {
         LazyVStack(alignment: .leading, spacing: 2) {
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if allowsClear && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 PopoverOptionRow(isSelected: selectedID == nil) {
                     Text("None")
                         .font(.callout)
@@ -357,24 +350,15 @@ struct MultiOptionEditorPopover: View {
 
             Divider()
 
-            HStack {
-                if !selectedIDs.isEmpty {
-                    Button("Clear") {
-                        selectedIDs.removeAll()
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                }
-                Spacer()
-                Button("Save") {
+            EditorPopoverFooter(
+                showsClear: !selectedIDs.isEmpty,
+                onClear: { selectedIDs.removeAll() },
+                onSave: {
                     let chosen = options.filter { selectedIDs.contains($0.id) }
                     dismiss()
                     onSave(chosen)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
+            )
         }
         .padding(10)
         .frame(width: 255)
@@ -458,24 +442,17 @@ struct CascadingOptionEditorPopover: View {
                 .labelsHidden()
             }
 
-            HStack {
-                if selectedParentID != nil {
-                    Button("Clear") {
-                        dismiss()
-                        onSave(nil, nil)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                }
-                Spacer()
-                Button("Save") {
+            EditorPopoverFooter(
+                showsClear: selectedParentID != nil,
+                onClear: {
+                    dismiss()
+                    onSave(nil, nil)
+                },
+                onSave: {
                     dismiss()
                     onSave(selectedParent, selectedChild)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
+            )
         }
         .padding(12)
         .frame(width: 250)
@@ -516,24 +493,17 @@ struct DateFieldEditorPopover: View {
             .datePickerStyle(.graphical)
             .labelsHidden()
 
-            HStack {
-                if currentISODate != nil {
-                    Button("Clear") {
-                        dismiss()
-                        onSave(nil)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                }
-                Spacer()
-                Button("Save") {
+            EditorPopoverFooter(
+                showsClear: currentISODate != nil,
+                onClear: {
+                    dismiss()
+                    onSave(nil)
+                },
+                onSave: {
                     dismiss()
                     onSave(ISO8601DateOnlyFormatter.string(from: pickedDate))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
+            )
         }
         .padding(12)
         .onAppear {
@@ -647,21 +617,14 @@ struct NumberFieldEditorPopover: View {
                     .foregroundStyle(.red)
             }
 
-            HStack {
-                if currentText != nil {
-                    Button("Clear") {
-                        dismiss()
-                        onSave(nil)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                }
-                Spacer()
-                Button("Save") { commit() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-            }
+            EditorPopoverFooter(
+                showsClear: currentText != nil,
+                onClear: {
+                    dismiss()
+                    onSave(nil)
+                },
+                onSave: commit
+            )
         }
         .padding(12)
         .frame(width: 220)
@@ -699,30 +662,21 @@ struct TextFieldEditorPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            PopoverHeader(title: title)
 
             TextField(title, text: $input)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .onSubmit { commit() }
 
-            HStack {
-                if currentText != nil {
-                    Button("Clear") {
-                        dismiss()
-                        onSave(nil)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                }
-                Spacer()
-                Button("Save") { commit() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-            }
+            EditorPopoverFooter(
+                showsClear: currentText != nil,
+                onClear: {
+                    dismiss()
+                    onSave(nil)
+                },
+                onSave: commit
+            )
         }
         .padding(12)
         .frame(width: 260)

@@ -48,39 +48,22 @@ public struct TempoClient: Sendable {
         from startDate: String,
         to endDate: String
     ) async throws -> [TempoWorklog] {
-        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw TempoClientError.missingToken
-        }
+        var nextURL: URL? = try makeURL(
+            path: "/4/worklogs/user/\(accountId)",
+            queryItems: [
+                URLQueryItem(name: "from", value: startDate),
+                URLQueryItem(name: "to", value: endDate),
+                URLQueryItem(name: "limit", value: "1000")
+            ]
+        )
 
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/4/worklogs/user/\(accountId)"
-        components?.queryItems = [
-            URLQueryItem(name: "from", value: startDate),
-            URLQueryItem(name: "to", value: endDate),
-            URLQueryItem(name: "limit", value: "1000")
-        ]
-
-        var nextURL = components?.url
         var allWorklogs: [TempoWorklog] = []
         var visitedPages = 0
 
         while let url = nextURL, visitedPages < 20 {
             visitedPages += 1
-            let page: TempoWorklogsPageDTO = try await get(url: url)
-            for item in page.results {
-                allWorklogs.append(
-                    TempoWorklog(
-                        id: item.tempoWorklogId,
-                        issueId: item.issue.id,
-                        issue: nil,
-                        startDate: item.startDate,
-                        startTimeSeconds: TempoDurationFormatter.parseStartTimeSeconds(item.startTime),
-                        timeSpentSeconds: item.timeSpentSeconds,
-                        billableSeconds: item.billableSeconds,
-                        description: item.description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    )
-                )
-            }
+            let page: TempoWorklogsPageDTO = try await send(method: "GET", url: url, body: nil)
+            allWorklogs.append(contentsOf: page.results.map { $0.toDomain() })
 
             if let nextString = page.metadata?.next,
                let candidate = URL(string: nextString),
@@ -101,23 +84,17 @@ public struct TempoClient: Sendable {
         from startDate: String,
         to endDate: String
     ) async throws -> [String: TempoDaySchedule] {
-        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw TempoClientError.missingToken
-        }
+        let url = try makeURL(
+            path: "/4/user-schedule/\(accountId)",
+            queryItems: [
+                URLQueryItem(name: "from", value: startDate),
+                URLQueryItem(name: "to", value: endDate)
+            ]
+        )
 
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/4/user-schedule/\(accountId)"
-        components?.queryItems = [
-            URLQueryItem(name: "from", value: startDate),
-            URLQueryItem(name: "to", value: endDate)
-        ]
-
-        guard let url = components?.url else {
-            return [:]
-        }
-
-        let response: TempoScheduleResponseDTO = try await get(url: url)
+        let response: TempoScheduleResponseDTO = try await send(method: "GET", url: url, body: nil)
         var byDate: [String: TempoDaySchedule] = [:]
+        byDate.reserveCapacity(response.results.count)
         for item in response.results {
             byDate[item.date] = TempoDaySchedule(
                 date: item.date,
@@ -136,53 +113,15 @@ public struct TempoClient: Sendable {
         timeSpentSeconds: Int,
         description: String? = nil
     ) async throws -> TempoWorklog {
-        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw TempoClientError.missingToken
-        }
-
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/4/worklogs"
-        guard let url = components?.url else {
-            throw TempoClientError.networkError("Failed to construct Tempo worklog URL.")
-        }
-
-        struct CreateWorklogPayload: Encodable {
-            let authorAccountId: String
-            let issueId: Int
-            let startDate: String
-            let startTime: String
-            let timeSpentSeconds: Int
-            let billableSeconds: Int
-            let description: String?
-        }
-
-        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = CreateWorklogPayload(
+        try await saveWorklog(
+            method: "POST",
+            path: "/4/worklogs",
             authorAccountId: authorAccountId,
             issueId: issueId,
             startDate: startDate,
-            startTime: TempoDurationFormatter.formatClockForAPI(secondsFromMidnight: startTimeSeconds),
-            timeSpentSeconds: max(60, timeSpentSeconds),
-            billableSeconds: max(60, timeSpentSeconds),
-            description: (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
-        )
-
-        let body = try JSONEncoder().encode(payload)
-        let created: TempoWorklogsPageDTO.WorklogDTO = try await send(
-            method: "POST",
-            url: url,
-            body: body
-        )
-
-        return TempoWorklog(
-            id: created.tempoWorklogId,
-            issueId: created.issue.id,
-            issue: nil,
-            startDate: created.startDate,
-            startTimeSeconds: TempoDurationFormatter.parseStartTimeSeconds(created.startTime),
-            timeSpentSeconds: created.timeSpentSeconds,
-            billableSeconds: created.billableSeconds,
-            description: created.description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            startTimeSeconds: startTimeSeconds,
+            timeSpentSeconds: timeSpentSeconds,
+            description: description
         )
     }
 
@@ -195,74 +134,75 @@ public struct TempoClient: Sendable {
         timeSpentSeconds: Int,
         description: String? = nil
     ) async throws -> TempoWorklog {
-        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw TempoClientError.missingToken
-        }
-
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/4/worklogs/\(id)"
-        guard let url = components?.url else {
-            throw TempoClientError.networkError("Failed to construct Tempo worklog URL.")
-        }
-
-        struct UpdateWorklogPayload: Encodable {
-            let authorAccountId: String
-            let issueId: Int
-            let startDate: String
-            let startTime: String
-            let timeSpentSeconds: Int
-            let billableSeconds: Int
-            let description: String?
-        }
-
-        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = UpdateWorklogPayload(
+        try await saveWorklog(
+            method: "PUT",
+            path: "/4/worklogs/\(id)",
             authorAccountId: authorAccountId,
             issueId: issueId,
             startDate: startDate,
-            startTime: TempoDurationFormatter.formatClockForAPI(secondsFromMidnight: startTimeSeconds),
-            timeSpentSeconds: max(60, timeSpentSeconds),
-            billableSeconds: max(60, timeSpentSeconds),
-            description: (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
-        )
-
-        let body = try JSONEncoder().encode(payload)
-        let updated: TempoWorklogsPageDTO.WorklogDTO = try await send(
-            method: "PUT",
-            url: url,
-            body: body
-        )
-
-        return TempoWorklog(
-            id: updated.tempoWorklogId,
-            issueId: updated.issue.id,
-            issue: nil,
-            startDate: updated.startDate,
-            startTimeSeconds: TempoDurationFormatter.parseStartTimeSeconds(updated.startTime),
-            timeSpentSeconds: updated.timeSpentSeconds,
-            billableSeconds: updated.billableSeconds,
-            description: updated.description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            startTimeSeconds: startTimeSeconds,
+            timeSpentSeconds: timeSpentSeconds,
+            description: description
         )
     }
 
     public func deleteWorklog(id: Int) async throws {
-        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw TempoClientError.missingToken
-        }
-
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        components?.path = "/4/worklogs/\(id)"
-        guard let url = components?.url else {
-            throw TempoClientError.networkError("Failed to construct Tempo worklog URL.")
-        }
-
-        try await sendEmpty(method: "DELETE", url: url)
+        let url = try makeURL(path: "/4/worklogs/\(id)")
+        _ = try await sendRaw(method: "DELETE", url: url, body: nil)
     }
 
     // MARK: - HTTP Helpers
 
-    private func get<T: Decodable>(url: URL) async throws -> T {
-        try await send(method: "GET", url: url, body: nil)
+    private struct WorklogMutationPayload: Encodable {
+        let authorAccountId: String
+        let issueId: Int
+        let startDate: String
+        let startTime: String
+        let timeSpentSeconds: Int
+        let billableSeconds: Int
+        let description: String?
+    }
+
+    private func saveWorklog(
+        method: String,
+        path: String,
+        authorAccountId: String,
+        issueId: Int,
+        startDate: String,
+        startTimeSeconds: Int,
+        timeSpentSeconds: Int,
+        description: String?
+    ) async throws -> TempoWorklog {
+        let url = try makeURL(path: path)
+        let clampedDuration = max(60, timeSpentSeconds)
+        let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = WorklogMutationPayload(
+            authorAccountId: authorAccountId,
+            issueId: issueId,
+            startDate: startDate,
+            startTime: TempoDurationFormatter.formatClockForAPI(secondsFromMidnight: startTimeSeconds),
+            timeSpentSeconds: clampedDuration,
+            billableSeconds: clampedDuration,
+            description: (trimmedDesc?.isEmpty == false) ? trimmedDesc : nil
+        )
+        let body = try JSONEncoder().encode(payload)
+        let saved: TempoWorklogsPageDTO.WorklogDTO = try await send(method: method, url: url, body: body)
+        return saved.toDomain()
+    }
+
+    private func makeURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
+        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TempoClientError.missingToken
+        }
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        components?.path = path
+        if !queryItems.isEmpty {
+            components?.queryItems = queryItems
+        }
+        guard let url = components?.url else {
+            throw TempoClientError.networkError("Failed to construct Tempo URL for path \(path).")
+        }
+        return url
     }
 
     private func send<T: Decodable>(method: String, url: URL, body: Data?) async throws -> T {
@@ -274,11 +214,10 @@ public struct TempoClient: Sendable {
         }
     }
 
-    private func sendEmpty(method: String, url: URL) async throws {
-        _ = try await sendRaw(method: method, url: url, body: nil)
-    }
-
     private func sendRaw(method: String, url: URL, body: Data?) async throws -> Data {
+        guard !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TempoClientError.missingToken
+        }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 30
@@ -330,6 +269,20 @@ private struct TempoWorklogsPageDTO: Decodable {
         let startDate: String
         let startTime: String?
         let description: String?
+
+        func toDomain() -> TempoWorklog {
+            let cleanedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return TempoWorklog(
+                id: tempoWorklogId,
+                issueId: issue.id,
+                issue: nil,
+                startDate: startDate,
+                startTimeSeconds: TempoDurationFormatter.parseStartTimeSeconds(startTime),
+                timeSpentSeconds: timeSpentSeconds,
+                billableSeconds: billableSeconds,
+                description: (cleanedDesc?.isEmpty == false) ? cleanedDesc : nil
+            )
+        }
     }
 
     let metadata: Metadata?
@@ -344,10 +297,4 @@ private struct TempoScheduleResponseDTO: Decodable {
     }
 
     let results: [DayDTO]
-}
-
-private extension String {
-    var nilIfEmpty: String? {
-        isEmpty ? nil : self
-    }
 }

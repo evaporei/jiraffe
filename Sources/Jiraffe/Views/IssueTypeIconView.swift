@@ -7,6 +7,12 @@ private final class IssueTypeIconLoader {
     static let shared = IssueTypeIconLoader()
 
     private static let slugRegex = try! NSRegularExpression(pattern: #"[^a-z0-9]+"#)
+    private static let slugAliases: [String: String] = [
+        "ba_sub_task": "initiative",
+        "devops_sub_task": "devops_task",
+        "qa_sub_task": "qa_task",
+        "qaa_sub_task": "qaa_task"
+    ]
 
     private var nameCache: [String: NSImage] = [:]
     private var slugCache: [String: NSImage] = [:]
@@ -56,26 +62,25 @@ private final class IssueTypeIconLoader {
     }
 
     private static func findIconURL(slug: String) -> URL? {
+        let resolvedSlug = slugAliases[slug] ?? slug
         let extensions = ["svg", "png"]
 
         // 1. SwiftPM Bundle.module (works for `swift run`, Xcode, and bundled `.app` when `.bundle` is copied)
         for ext in extensions {
-            if let url = Bundle.module.url(forResource: slug, withExtension: ext, subdirectory: "IssueTypeIcons") {
+            if let url = Bundle.module.url(forResource: resolvedSlug, withExtension: ext, subdirectory: "IssueTypeIcons") {
                 return url
             }
         }
 
-        // 2. Fallback to Bundle.main resource directory or local repo `Resources/IssueTypes`
+        // 2. Fallback to Bundle.main resource directory
         let fallbackDirs: [URL] = [
             Bundle.main.resourceURL?.appendingPathComponent("Jiraffe_Jiraffe.bundle/IssueTypeIcons"),
-            Bundle.main.resourceURL?.appendingPathComponent("IssueTypeIcons"),
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("Resources/IssueTypes")
+            Bundle.main.resourceURL?.appendingPathComponent("IssueTypeIcons")
         ].compactMap { $0 }
 
         for dir in fallbackDirs {
             for ext in extensions {
-                let candidate = dir.appendingPathComponent("\(slug).\(ext)")
+                let candidate = dir.appendingPathComponent("\(resolvedSlug).\(ext)")
                 if FileManager.default.fileExists(atPath: candidate.path) {
                     return candidate
                 }
@@ -104,25 +109,15 @@ struct IssueTypeIconView: View {
             }
             .overlay(alignment: .leading) {
                 if showsHoverTooltip && isHovered {
-                    Text(issueTypeName)
-                        .font(metrics.font(11, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, metrics.pt(8))
-                        .padding(.vertical, metrics.pt(4))
-                        .background(
-                            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                                .fill(Color(red: 0.11, green: 0.13, blue: 0.17).opacity(0.95))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-                        )
-                        .shadow(color: .black.opacity(0.22), radius: 5, x: 0, y: 2)
-                        .fixedSize()
-                        .offset(x: size + metrics.pt(8))
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
+                    HoverTooltipPill {
+                        Text(issueTypeName)
+                            .font(metrics.font(11, weight: .medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    .offset(x: size + metrics.pt(8))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
             .animation(.easeOut(duration: 0.1), value: isHovered)

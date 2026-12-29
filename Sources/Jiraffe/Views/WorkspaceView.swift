@@ -99,13 +99,11 @@ struct WorkspaceView: View {
                   case .ticket(let key) = tab.kind
             else { return }
             let cached = ticketDetailStore.existingEntry(for: key)
-            let issueId = (cached?.detail?.id ?? cached?.preview?.id).flatMap(Int.init)
-            tempoViewModel.recordTicketActivity(
+            recordTicketView(
                 key: key,
-                issueId: issueId,
+                issueId: (cached?.detail?.id ?? cached?.preview?.id).flatMap(Int.init),
                 summary: cached?.detail?.summary ?? cached?.preview?.summary ?? tab.subtitle,
-                issueTypeName: cached?.detail?.issueTypeName ?? cached?.preview?.issueTypeName ?? tab.issueTypeName ?? "Task",
-                kind: .viewed
+                issueTypeName: cached?.detail?.issueTypeName ?? cached?.preview?.issueTypeName ?? tab.issueTypeName ?? "Task"
             )
         }
     }
@@ -260,12 +258,11 @@ struct WorkspaceView: View {
                 },
                 onDetailLoaded: { detail in
                     tabStore.updateTicketTab(from: detail)
-                    tempoViewModel.recordTicketActivity(
+                    recordTicketView(
                         key: detail.key,
                         issueId: Int(detail.id),
                         summary: detail.summary,
-                        issueTypeName: detail.issueTypeName,
-                        kind: .viewed
+                        issueTypeName: detail.issueTypeName
                     )
                 },
                 onCloseTab: {
@@ -283,14 +280,23 @@ struct WorkspaceView: View {
         }
     }
 
+    private func recordTicketView(key: String, issueId: Int?, summary: String?, issueTypeName: String) {
+        tempoViewModel.recordTicketActivity(
+            key: key,
+            issueId: issueId,
+            summary: summary,
+            issueTypeName: issueTypeName,
+            kind: .viewed
+        )
+    }
+
     private func openTicket(_ ticket: Ticket, commentID: String? = nil) {
         ticketDetailStore.seedPreview(ticket)
-        tempoViewModel.recordTicketActivity(
+        recordTicketView(
             key: ticket.key,
             issueId: Int(ticket.id),
             summary: ticket.summary,
-            issueTypeName: ticket.issueTypeName,
-            kind: .viewed
+            issueTypeName: ticket.issueTypeName
         )
         tabStore.openTicket(ticket)
         if let commentID, !commentID.isEmpty {
@@ -376,11 +382,7 @@ private struct SidebarTabRowView: View {
     @ViewBuilder
     private var tabIcon: some View {
         switch tab.kind {
-        case .tempo:
-            Image(systemName: tab.systemImage)
-                .font(metrics.font(12.5))
-                .foregroundStyle(.secondary)
-        case .board:
+        case .tempo, .board:
             Image(systemName: tab.systemImage)
                 .font(metrics.font(12.5))
                 .foregroundStyle(.secondary)
@@ -390,19 +392,8 @@ private struct SidebarTabRowView: View {
             } else {
                 Image(systemName: tab.systemImage)
                     .font(metrics.font(12.5))
-                    .foregroundStyle(fallbackIconColor)
+                    .foregroundStyle(IssueTypeIconView.fallbackColor(for: tab.issueTypeName ?? ""))
             }
-        }
-    }
-
-    private var fallbackIconColor: Color {
-        switch tab.systemImage {
-        case "ladybug.fill": return .red
-        case "bookmark.fill": return .green
-        case "bolt.fill": return .purple
-        case "sparkles": return .indigo
-        case "checkmark.square.fill": return .blue
-        default: return .secondary
         }
     }
 }

@@ -270,9 +270,8 @@ public struct JiraClient: Sendable {
     }
 
     public func fetchTransitions(issueKey: String) async throws -> [JiraTransition] {
-        let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         let data = try await getRawData(
-            path: "/rest/api/3/issue/\(encodedKey)/transitions",
+            path: "/rest/api/3/issue/\(Self.encodedPath(issueKey))/transitions",
             queryItems: [URLQueryItem(name: "expand", value: "transitions.fields")]
         )
         let parsed = try Self.decodeTransitions(data: data)
@@ -285,7 +284,6 @@ public struct JiraClient: Sendable {
         fields: [String: DynamicFieldUpdatePayload] = [:],
         comment: String? = nil
     ) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
         var payload: [String: Any] = ["transition": ["id": transitionId]]
 
         if !fields.isEmpty {
@@ -306,11 +304,10 @@ public struct JiraClient: Sendable {
             ]
         }
 
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
+        _ = try await sendJSON(
             method: "POST",
-            path: "/rest/api/3/issue/\(encodedKey)/transitions",
-            body: body
+            path: "/rest/api/3/issue/\(Self.encodedPath(key))/transitions",
+            payload: payload
         )
     }
 
@@ -323,9 +320,8 @@ public struct JiraClient: Sendable {
         let fieldIds = fields.map(\.id)
         guard !fieldIds.isEmpty else { return [:] }
 
-        let encodedKey = issueKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? issueKey
         let data = try await getRawData(
-            path: "/rest/api/3/issue/\(encodedKey)",
+            path: "/rest/api/3/issue/\(Self.encodedPath(issueKey))",
             queryItems: [URLQueryItem(name: "fields", value: fieldIds.joined(separator: ","))]
         )
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -349,18 +345,7 @@ public struct JiraClient: Sendable {
     }
 
     public func updateIssueSummary(key: String, summary: String) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let payload: [String: Any] = [
-            "fields": [
-                "summary": summary
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
-            method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
-        )
+        try await updateIssueField(key: key, fieldId: "summary", value: summary)
     }
 
     public func updateIssueDescription(key: String, text: String) async throws {
@@ -368,35 +353,13 @@ public struct JiraClient: Sendable {
     }
 
     public func updateIssueRichTextField(key: String, fieldId: String, text: String) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let fieldValue: Any = trimmed.isEmpty ? NSNull() : ADFBuilder.documentObject(from: trimmed)
-        let payload: [String: Any] = [
-            "fields": [
-                fieldId: fieldValue
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
-            method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
-        )
+        try await updateIssueField(key: key, fieldId: fieldId, value: fieldValue)
     }
 
     public func updateIssuePriority(key: String, priority: JiraPriorityOption) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let payload: [String: Any] = [
-            "fields": [
-                "priority": ["id": priority.id]
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
-            method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
-        )
+        try await updateIssueField(key: key, fieldId: "priority", value: ["id": priority.id])
     }
 
     public func updateIssueStoryPoints(
@@ -404,31 +367,14 @@ public struct JiraClient: Sendable {
         points: Double?,
         estimationFieldId: String
     ) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let fieldValue: Any = points ?? NSNull()
-        let payload: [String: Any] = [
-            "fields": [
-                estimationFieldId: fieldValue
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
-            method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
-        )
+        try await updateIssueField(key: key, fieldId: estimationFieldId, value: points ?? NSNull())
     }
 
     public func updateIssueAssignee(key: String, accountId: String?) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let payload: [String: Any] = [
-            "accountId": accountId ?? NSNull()
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
+        _ = try await sendJSON(
             method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)/assignee",
-            body: body
+            path: "/rest/api/3/issue/\(Self.encodedPath(key))/assignee",
+            payload: ["accountId": accountId ?? NSNull()]
         )
     }
 
@@ -441,76 +387,35 @@ public struct JiraClient: Sendable {
         if let rankBeforeIssue, !rankBeforeIssue.isEmpty, rankBeforeIssue != key {
             payload["rankBeforeIssue"] = rankBeforeIssue
         }
-        let body = try JSONSerialization.data(withJSONObject: payload)
+        let path = "/rest/agile/1.0/sprint/\(sprintId)/issue"
         do {
-            _ = try await sendRawData(
-                method: "POST",
-                path: "/rest/agile/1.0/sprint/\(sprintId)/issue",
-                body: body
-            )
+            _ = try await sendJSON(method: "POST", path: path, payload: payload)
         } catch JiraClientError.httpError(let code, _) where code == 400 && rankBeforeIssue != nil {
             // Some boards/shared sprints disallow ranking during sprint move; retry move without rank.
-            let fallbackBody = try JSONSerialization.data(withJSONObject: ["issues": [key]])
-            _ = try await sendRawData(
-                method: "POST",
-                path: "/rest/agile/1.0/sprint/\(sprintId)/issue",
-                body: fallbackBody
-            )
+            _ = try await sendJSON(method: "POST", path: path, payload: ["issues": [key]])
         }
     }
 
     public func moveIssueToBacklog(key: String) async throws {
-        let body = try JSONSerialization.data(withJSONObject: ["issues": [key]])
-        _ = try await sendRawData(
-            method: "POST",
-            path: "/rest/agile/1.0/backlog/issue",
-            body: body
-        )
+        _ = try await sendJSON(method: "POST", path: "/rest/agile/1.0/backlog/issue", payload: ["issues": [key]])
     }
 
     public func rankIssue(key: String, beforeIssueKey: String) async throws {
         guard key != beforeIssueKey else { return }
-        let payload: [String: Any] = [
-            "issues": [key],
-            "rankBeforeIssue": beforeIssueKey
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
+        _ = try await sendJSON(
             method: "PUT",
             path: "/rest/agile/1.0/issue/rank",
-            body: body
+            payload: ["issues": [key], "rankBeforeIssue": beforeIssueKey]
         )
     }
 
     public func updateIssueLabels(key: String, labels: [String]) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let payload: [String: Any] = [
-            "fields": [
-                "labels": labels
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
-            method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
-        )
+        try await updateIssueField(key: key, fieldId: "labels", value: labels)
     }
 
     public func updateIssueReporter(key: String, accountId: String?) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
         let value: Any = accountId.map { ["accountId": $0] } ?? NSNull()
-        let payload: [String: Any] = [
-            "fields": [
-                "reporter": value
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        _ = try await sendRawData(
-            method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
-        )
+        try await updateIssueField(key: key, fieldId: "reporter", value: value)
     }
 
     public func updateIssueDynamicField(
@@ -518,18 +423,23 @@ public struct JiraClient: Sendable {
         fieldId: String,
         payload: DynamicFieldUpdatePayload
     ) async throws {
-        let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key
-        let fieldValue = Self.jsonValue(for: payload)
-        let requestObject: [String: Any] = [
-            "fields": [
-                fieldId: fieldValue
-            ]
-        ]
-        let body = try JSONSerialization.data(withJSONObject: requestObject)
-        _ = try await sendRawData(
+        try await updateIssueField(key: key, fieldId: fieldId, value: Self.jsonValue(for: payload))
+    }
+
+    private static func encodedPath(_ segment: String) -> String {
+        segment.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? segment
+    }
+
+    private func sendJSON(method: String, path: String, payload: [String: Any]) async throws -> Data {
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        return try await sendRawData(method: method, path: path, body: body)
+    }
+
+    private func updateIssueField(key: String, fieldId: String, value: Any) async throws {
+        _ = try await sendJSON(
             method: "PUT",
-            path: "/rest/api/3/issue/\(encodedKey)",
-            body: body
+            path: "/rest/api/3/issue/\(Self.encodedPath(key))",
+            payload: ["fields": [fieldId: value]]
         )
     }
 
@@ -1180,46 +1090,42 @@ public struct JiraClient: Sendable {
         let tickets: [Ticket]
     }
 
-    static func decodeIssuePage(data: Data, estimationFieldId: String) throws -> DecodedIssuePage {
+    private static func decodeWithEstimation<T: Decodable>(
+        _ type: T.Type,
+        from data: Data,
+        estimationFieldId: String
+    ) throws -> T {
         let decoder = JSONDecoder()
         decoder.userInfo[estimationFieldCodingKey] = estimationFieldId
         do {
-            let dto = try decoder.decode(IssuePageDTO.self, from: data)
-            return DecodedIssuePage(
-                total: dto.total,
-                rawCount: dto.issues.count,
-                tickets: dto.issues.map { $0.toDomain() }
-            )
+            return try decoder.decode(type, from: data)
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
+    }
+
+    static func decodeIssuePage(data: Data, estimationFieldId: String) throws -> DecodedIssuePage {
+        let dto = try decodeWithEstimation(IssuePageDTO.self, from: data, estimationFieldId: estimationFieldId)
+        return DecodedIssuePage(
+            total: dto.total,
+            rawCount: dto.issues.count,
+            tickets: dto.issues.map { $0.toDomain() }
+        )
     }
 
     static func decodeTicketDetail(data: Data, estimationFieldId: String) throws -> TicketDetail {
-        let decoder = JSONDecoder()
-        decoder.userInfo[estimationFieldCodingKey] = estimationFieldId
-        do {
-            let dto = try decoder.decode(IssueDetailDTO.self, from: data)
-            let dynamicFields = Self.extractDynamicFields(
-                from: data,
-                estimationFieldId: estimationFieldId,
-                hasParent: dto.fields.parent != nil
-            )
-            return dto.toDomain(dynamicFields: dynamicFields)
-        } catch {
-            throw JiraClientError.decodingError(error.localizedDescription)
-        }
+        let dto = try decodeWithEstimation(IssueDetailDTO.self, from: data, estimationFieldId: estimationFieldId)
+        let dynamicFields = Self.extractDynamicFields(
+            from: data,
+            estimationFieldId: estimationFieldId,
+            hasParent: dto.fields.parent != nil
+        )
+        return dto.toDomain(dynamicFields: dynamicFields)
     }
 
     static func decodeSearchIssues(data: Data, estimationFieldId: String) throws -> [Ticket] {
-        let decoder = JSONDecoder()
-        decoder.userInfo[estimationFieldCodingKey] = estimationFieldId
-        do {
-            let dto = try decoder.decode(SearchJQLResponseDTO.self, from: data)
-            return dto.issues.map { $0.toDomain() }
-        } catch {
-            throw JiraClientError.decodingError(error.localizedDescription)
-        }
+        let dto = try decodeWithEstimation(SearchJQLResponseDTO.self, from: data, estimationFieldId: estimationFieldId)
+        return dto.issues.map { $0.toDomain() }
     }
 
     static func decodeDevStatusPRApplicationTypes(data: Data) -> [String] {
@@ -1274,16 +1180,7 @@ public struct JiraClient: Sendable {
     static func decodeComment(data: Data) throws -> TicketComment {
         do {
             let dto = try JSONDecoder().decode(IssueDetailFieldsDTO.CommentDTO.self, from: data)
-            let blocks = dto.body.map {
-                ADFParser.parseBlocks(from: $0, prefix: "c-\(dto.id)")
-            } ?? []
-            return TicketComment(
-                id: dto.id,
-                author: IssueDetailFieldsDTO.mapUser(dto.author),
-                created: dto.created.flatMap(JiraDateParser.parse),
-                updated: dto.updated.flatMap(JiraDateParser.parse),
-                blocks: blocks
-            )
+            return dto.toDomain()
         } catch {
             throw JiraClientError.decodingError(error.localizedDescription)
         }
@@ -1937,6 +1834,10 @@ private struct IssueFieldsDTO: Decodable {
         }
         let name: String
         let statusCategory: CategoryDTO?
+
+        func toDomain() -> TicketStatus {
+            TicketStatus(name: name, category: StatusCategory(jiraKey: statusCategory?.key))
+        }
     }
 
     struct AssigneeDTO: Decodable {
@@ -1979,49 +1880,33 @@ private struct IssueFieldsDTO: Decodable {
             self.isSubtask = false
         }
 
-        if let statusDTO = try container.decodeIfPresent(StatusDTO.self, forKey: DynamicCodingKey("status")) {
-            self.status = TicketStatus(
-                name: statusDTO.name,
-                category: StatusCategory(jiraKey: statusDTO.statusCategory?.key)
-            )
-        } else {
-            self.status = TicketStatus(name: "Unknown", category: .todo)
-        }
+        self.status = (try container.decodeIfPresent(StatusDTO.self, forKey: DynamicCodingKey("status")))?.toDomain()
+            ?? TicketStatus(name: "Unknown", category: .todo)
+        self.assignee = IssueDetailFieldsDTO.mapUser(
+            try container.decodeIfPresent(AssigneeDTO.self, forKey: DynamicCodingKey("assignee"))
+        )
+        self.parentKey = (try container.decodeIfPresent(ParentDTO.self, forKey: DynamicCodingKey("parent")))?.key
+        self.priorityName = (try? container.decodeIfPresent(PriorityDTO.self, forKey: DynamicCodingKey("priority")))?.name
+        self.storyPoints = Self.decodeStoryPoints(from: container, decoder: decoder)
+    }
 
-        if let assigneeDTO = try container.decodeIfPresent(AssigneeDTO.self, forKey: DynamicCodingKey("assignee")) {
-            let preferredAvatar = assigneeDTO.avatarUrls?["48x48"]
-                ?? assigneeDTO.avatarUrls?["32x32"]
-                ?? assigneeDTO.avatarUrls?["24x24"]
-                ?? assigneeDTO.avatarUrls?.values.first
-            self.assignee = Assignee(
-                accountId: assigneeDTO.accountId,
-                displayName: assigneeDTO.displayName,
-                avatarURL: preferredAvatar.flatMap(URL.init(string:))
-            )
-        } else {
-            self.assignee = nil
-        }
-
-        let parent = try container.decodeIfPresent(ParentDTO.self, forKey: DynamicCodingKey("parent"))
-        self.parentKey = parent?.key
-
-        let priority = try? container.decodeIfPresent(PriorityDTO.self, forKey: DynamicCodingKey("priority"))
-        self.priorityName = priority?.name
-
+    static func decodeStoryPoints(
+        from container: KeyedDecodingContainer<DynamicCodingKey>,
+        decoder: Decoder
+    ) -> Double? {
         let fieldId = (decoder.userInfo[estimationFieldCodingKey] as? String)
             ?? JiraClient.fallbackEstimationFieldId
         let pointsKey = DynamicCodingKey(fieldId)
         if let doubleVal = try? container.decodeIfPresent(Double.self, forKey: pointsKey) {
-            self.storyPoints = doubleVal
+            return doubleVal
         } else if let intVal = try? container.decodeIfPresent(Int.self, forKey: pointsKey) {
-            self.storyPoints = Double(intVal)
+            return Double(intVal)
         } else if let stringVal = try? container.decodeIfPresent(String.self, forKey: pointsKey),
                   let parsed = Double(stringVal)
         {
-            self.storyPoints = parsed
-        } else {
-            self.storyPoints = nil
+            return parsed
         }
+        return nil
     }
 }
 
@@ -2116,6 +2001,17 @@ private struct IssueDetailFieldsDTO: Decodable {
         let created: String?
         let updated: String?
         let body: ADFNode?
+
+        func toDomain() -> TicketComment {
+            let blocks = body.map { ADFParser.parseBlocks(from: $0, prefix: "c-\(id)") } ?? []
+            return TicketComment(
+                id: id,
+                author: IssueDetailFieldsDTO.mapUser(author),
+                created: created.flatMap(JiraDateParser.parse),
+                updated: updated.flatMap(JiraDateParser.parse),
+                blocks: blocks
+            )
+        }
     }
 
     let summary: String
@@ -2144,14 +2040,8 @@ private struct IssueDetailFieldsDTO: Decodable {
             self.issueTypeName = "Task"
         }
 
-        if let statusDTO = try container.decodeIfPresent(IssueFieldsDTO.StatusDTO.self, forKey: DynamicCodingKey("status")) {
-            self.status = TicketStatus(
-                name: statusDTO.name,
-                category: StatusCategory(jiraKey: statusDTO.statusCategory?.key)
-            )
-        } else {
-            self.status = TicketStatus(name: "Unknown", category: .todo)
-        }
+        self.status = (try container.decodeIfPresent(IssueFieldsDTO.StatusDTO.self, forKey: DynamicCodingKey("status")))?.toDomain()
+            ?? TicketStatus(name: "Unknown", category: .todo)
 
         self.priorityName = (try? container.decodeIfPresent(PriorityDTO.self, forKey: DynamicCodingKey("priority")))?.name
         self.assignee = Self.mapUser(try? container.decodeIfPresent(IssueFieldsDTO.AssigneeDTO.self, forKey: DynamicCodingKey("assignee")))
@@ -2175,15 +2065,12 @@ private struct IssueDetailFieldsDTO: Decodable {
 
         let subtaskDTOs = (try? container.decodeIfPresent([SubtaskDTO].self, forKey: DynamicCodingKey("subtasks"))) ?? []
         self.subtasks = subtaskDTOs.map { dto in
-            let status = dto.fields?.status.map {
-                TicketStatus(name: $0.name, category: StatusCategory(jiraKey: $0.statusCategory?.key))
-            } ?? TicketStatus(name: "Unknown", category: .todo)
-            return LinkedSubtask(
+            LinkedSubtask(
                 id: dto.id,
                 key: dto.key,
                 summary: dto.fields?.summary ?? "",
                 issueTypeName: dto.fields?.issuetype?.name ?? "Sub-task",
-                status: status
+                status: dto.fields?.status?.toDomain() ?? TicketStatus(name: "Unknown", category: .todo)
             )
         }
 
@@ -2201,17 +2088,13 @@ private struct IssueDetailFieldsDTO: Decodable {
                 return nil
             }
 
-            let status = target.fields?.status.map {
-                TicketStatus(name: $0.name, category: StatusCategory(jiraKey: $0.statusCategory?.key))
-            } ?? TicketStatus(name: "Unknown", category: .todo)
-
             return LinkedIssue(
                 id: dto.id,
                 relationship: relationship,
                 key: target.key,
                 summary: target.fields?.summary ?? "",
                 issueTypeName: target.fields?.issuetype?.name ?? "Task",
-                status: status,
+                status: target.fields?.status?.toDomain() ?? TicketStatus(name: "Unknown", category: .todo),
                 priorityName: target.fields?.priority?.name,
                 assignee: Self.mapUser(target.fields?.assignee)
             )
@@ -2228,36 +2111,12 @@ private struct IssueDetailFieldsDTO: Decodable {
         }
 
         if let envelope = try? container.decodeIfPresent(CommentEnvelopeDTO.self, forKey: DynamicCodingKey("comment")) {
-            self.comments = (envelope.comments ?? []).map { commentDTO in
-                let blocks = commentDTO.body.map {
-                    ADFParser.parseBlocks(from: $0, prefix: "c-\(commentDTO.id)")
-                } ?? []
-                return TicketComment(
-                    id: commentDTO.id,
-                    author: Self.mapUser(commentDTO.author),
-                    created: commentDTO.created.flatMap(JiraDateParser.parse),
-                    updated: commentDTO.updated.flatMap(JiraDateParser.parse),
-                    blocks: blocks
-                )
-            }
+            self.comments = (envelope.comments ?? []).map { $0.toDomain() }
         } else {
             self.comments = []
         }
 
-        let fieldId = (decoder.userInfo[estimationFieldCodingKey] as? String)
-            ?? JiraClient.fallbackEstimationFieldId
-        let pointsKey = DynamicCodingKey(fieldId)
-        if let doubleVal = try? container.decodeIfPresent(Double.self, forKey: pointsKey) {
-            self.storyPoints = doubleVal
-        } else if let intVal = try? container.decodeIfPresent(Int.self, forKey: pointsKey) {
-            self.storyPoints = Double(intVal)
-        } else if let stringVal = try? container.decodeIfPresent(String.self, forKey: pointsKey),
-                  let parsed = Double(stringVal)
-        {
-            self.storyPoints = parsed
-        } else {
-            self.storyPoints = nil
-        }
+        self.storyPoints = IssueFieldsDTO.decodeStoryPoints(from: container, decoder: decoder)
     }
 
     static func mapUser(_ dto: IssueFieldsDTO.AssigneeDTO?) -> Assignee? {

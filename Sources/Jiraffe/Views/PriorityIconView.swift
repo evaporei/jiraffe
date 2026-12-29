@@ -33,25 +33,15 @@ struct PriorityIconView: View {
             }
             .overlay(alignment: .trailing) {
                 if showsHoverTooltip && isHovered {
-                    Text(displayLabel)
-                        .font(metrics.font(11, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, metrics.pt(8))
-                        .padding(.vertical, metrics.pt(4))
-                        .background(
-                            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                                .fill(Color(red: 0.11, green: 0.13, blue: 0.17).opacity(0.95))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-                        )
-                        .shadow(color: .black.opacity(0.22), radius: 5, x: 0, y: 2)
-                        .fixedSize()
-                        .offset(x: -(iconSize + metrics.pt(12)))
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
+                    HoverTooltipPill {
+                        Text(displayLabel)
+                            .font(metrics.font(11, weight: .medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    .offset(x: -(iconSize + metrics.pt(12)))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
             .animation(.easeOut(duration: 0.1), value: isHovered)

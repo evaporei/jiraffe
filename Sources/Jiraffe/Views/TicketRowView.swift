@@ -271,12 +271,12 @@ struct TicketRowView: View {
             Divider()
 
             Button("Copy Ticket Key") {
-                copyToPasteboard(ticket.key)
+                copyTextToPasteboard(ticket.key)
             }
 
             if let browseURL {
                 Button("Copy Jira Link") {
-                    copyToPasteboard(browseURL.absoluteString)
+                    copyTextToPasteboard(browseURL.absoluteString)
                 }
             }
         }
@@ -429,12 +429,6 @@ struct TicketRowView: View {
         guard let browseURL, JiraConfig.isAllowedExternalURL(browseURL) else { return }
         NSWorkspace.shared.open(browseURL)
     }
-
-    private func copyToPasteboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
 }
 
 private struct InlineEditableCellButton<Label: View, PopoverContent: View>: View {
@@ -478,41 +472,13 @@ struct StatusBadgeView: View {
     var body: some View {
         Text(status.name)
             .font(metrics.font(11, weight: .semibold))
-            .foregroundStyle(foregroundColor)
+            .foregroundStyle(status.accentColor)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, metrics.pt(8))
             .padding(.vertical, metrics.pt(3))
-            .background(backgroundColor, in: Capsule())
+            .background(status.badgeBackground(), in: Capsule())
             .help(status.name)
-    }
-
-    private var foregroundColor: Color {
-        if status.isBlocked {
-            return .red
-        }
-        switch status.category {
-        case .todo:
-            return Color(nsColor: .secondaryLabelColor)
-        case .inProgress:
-            return .blue
-        case .done:
-            return .green
-        }
-    }
-
-    private var backgroundColor: Color {
-        if status.isBlocked {
-            return Color.red.opacity(0.14)
-        }
-        switch status.category {
-        case .todo:
-            return Color(nsColor: .quaternaryLabelColor).opacity(0.35)
-        case .inProgress:
-            return Color.blue.opacity(0.14)
-        case .done:
-            return Color.green.opacity(0.14)
-        }
     }
 }
 

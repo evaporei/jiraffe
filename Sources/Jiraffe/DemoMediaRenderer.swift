@@ -137,8 +137,10 @@ enum DemoMediaRenderer {
         pumpSeconds: Double = 0.45,
         configure: (TabWorkspaceStore, BacklogViewModel) -> Void
     ) throws -> CGImage {
+        let suiteName = "com.jiraffe.demo-render.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
         let stores = DemoData.makeDemoStores()
-        let zoomController = ZoomController(defaultsSuiteName: "com.jiraffe.demo-render.\(UUID().uuidString)")
+        let zoomController = ZoomController(defaultsSuiteName: suiteName)
         configure(stores.tabStore, stores.viewModel)
 
         let rootView = VStack(spacing: 0) {
@@ -229,6 +231,22 @@ enum DemoMediaRenderer {
         let mode: TitlebarMode
         let sidebarWidth: CGFloat
 
+        private var titleText: String {
+            switch mode {
+            case .tempo: return "Tempo"
+            case .board(let title, _, _): return title
+            case .ticket(let key, _): return key
+            }
+        }
+
+        private var subtitleText: String {
+            switch mode {
+            case .tempo(let subtitle): return subtitle
+            case .board(_, let subtitle, _): return subtitle
+            case .ticket(_, let issueType): return issueType
+            }
+        }
+
         var body: some View {
             HStack(spacing: 0) {
                 // Left sidebar portion of the unified macOS titlebar
@@ -258,40 +276,27 @@ enum DemoMediaRenderer {
 
                 // Right detail portion of the unified macOS toolbar
                 HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(titleText)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text(subtitleText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
                     switch mode {
-                    case .tempo(let subtitle):
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Tempo")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text(subtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
+                    case .tempo:
                         HStack(spacing: 16) {
                             Image(systemName: "safari")
-                                .font(.system(size: 14.5, weight: .regular))
-                                .foregroundStyle(.secondary)
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14.5, weight: .regular))
-                                .foregroundStyle(.secondary)
                         }
+                        .font(.system(size: 14.5, weight: .regular))
+                        .foregroundStyle(.secondary)
 
-                    case .board(let title, let subtitle, let searchQuery):
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text(subtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
+                    case .board(_, _, let searchQuery):
                         HStack(spacing: 14) {
                             Image(systemName: "line.3.horizontal.decrease.circle")
                                 .font(.system(size: 15, weight: .regular))
@@ -317,7 +322,6 @@ enum DemoMediaRenderer {
                                 .font(.system(size: 14.5, weight: .regular))
                                 .foregroundStyle(.secondary)
 
-                            // Native-style macOS toolbar search field
                             HStack(spacing: 6) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 12, weight: .medium))
@@ -341,27 +345,12 @@ enum DemoMediaRenderer {
                             )
                         }
 
-                    case .ticket(let key, let issueType):
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(key)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text(issueType)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
+                    case .ticket:
                         HStack(spacing: 16) {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 14, weight: .regular))
-                            Image(systemName: "safari")
-                                .font(.system(size: 14.5, weight: .regular))
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14.5, weight: .regular))
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13.5, weight: .medium))
+                            Image(systemName: "doc.on.doc").font(.system(size: 14, weight: .regular))
+                            Image(systemName: "safari").font(.system(size: 14.5, weight: .regular))
+                            Image(systemName: "arrow.clockwise").font(.system(size: 14.5, weight: .regular))
+                            Image(systemName: "xmark").font(.system(size: 13.5, weight: .medium))
                         }
                         .foregroundStyle(.secondary)
                     }

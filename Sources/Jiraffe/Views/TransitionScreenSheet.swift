@@ -38,21 +38,17 @@ struct TransitionScreenSheet: View {
         }
     }
 
-    private var canSubmit: Bool {
-        !isSubmitting && !isLoadingPrefill && missingRequiredFields.isEmpty
-    }
-
     var body: some View {
+        let missing = missingRequiredFields
+        let canSubmit = !isSubmitting && !isLoadingPrefill && missing.isEmpty
+
         VStack(alignment: .leading, spacing: 14) {
-            // Header: ticket key + status transition arrow
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(prompt.ticketKey)
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
-
                     Spacer()
-
                     HStack(spacing: 6) {
                         StatusBadgeView(status: prompt.currentStatus)
                         Image(systemName: "arrow.right")
@@ -72,8 +68,7 @@ struct TransitionScreenSheet: View {
 
             if isLoadingPrefill {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
+                    ProgressView().controlSize(.small)
                     Text("Loading current field values…")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -86,35 +81,13 @@ struct TransitionScreenSheet: View {
                             transitionFieldRow(field)
                         }
 
-                        // Optional transition comment (just like Jira web transition modal)
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("Comment (optional)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-
-                            ZStack(alignment: .topLeading) {
-                                TextEditor(text: $commentText)
-                                    .font(.callout)
-                                    .scrollContentBackground(.hidden)
-                                    .padding(6)
-                                    .frame(minHeight: 62, maxHeight: 100)
-
-                                if commentText.isEmpty {
-                                    Text("Add a transition comment…")
-                                        .font(.callout)
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 8)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .background(
-                                Color(nsColor: .textBackgroundColor),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                            PopoverHeader(title: "Comment (optional)")
+                            PlaceholderTextEditor(
+                                text: $commentText,
+                                placeholder: "Add a transition comment…",
+                                minHeight: 62,
+                                maxHeight: 100
                             )
                         }
                     }
@@ -139,10 +112,9 @@ struct TransitionScreenSheet: View {
 
             Divider()
 
-            // Footer
             HStack(spacing: 8) {
-                if !missingRequiredFields.isEmpty && !isLoadingPrefill {
-                    Text("Required: \(missingRequiredFields.map(\.name).joined(separator: ", "))")
+                if !missing.isEmpty && !isLoadingPrefill {
+                    Text("Required: \(missing.map(\.name).joined(separator: ", "))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -155,19 +127,16 @@ struct TransitionScreenSheet: View {
 
                 Spacer()
 
-                Button("Cancel") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(isSubmitting)
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isSubmitting)
 
                 Button {
-                    submit()
+                    submit(canSubmit: canSubmit)
                 } label: {
                     if isSubmitting {
                         HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
+                            ProgressView().controlSize(.small)
                             Text("Updating…")
                         }
                     } else {
@@ -192,9 +161,7 @@ struct TransitionScreenSheet: View {
     private func transitionFieldRow(_ field: JiraTransitionField) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 3) {
-                Text(field.name)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                PopoverHeader(title: field.name)
                 if field.isRequired {
                     Text("*")
                         .font(.caption.weight(.bold))
@@ -206,7 +173,6 @@ struct TransitionScreenSheet: View {
             case .singleOption(let isNumericID):
                 TransitionSingleOptionControl(
                     field: field,
-                    isNumericID: isNumericID,
                     selected: selectedSingleOption(for: field.id),
                     onSelect: { option in
                         setValue(.singleOption(option: option, isNumericID: isNumericID), for: field.id)
@@ -283,23 +249,14 @@ struct TransitionScreenSheet: View {
                 .font(.callout)
 
             case .richText:
-                TextEditor(
+                PlaceholderTextEditor(
                     text: Binding(
                         get: { selectedText(for: field.id) },
                         set: { setValue(.richText($0), for: field.id) }
-                    )
-                )
-                .font(.callout)
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .frame(minHeight: 60, maxHeight: 110)
-                .background(
-                    Color(nsColor: .textBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                    ),
+                    placeholder: "Enter \(field.name.lowercased())…",
+                    minHeight: 60,
+                    maxHeight: 110
                 )
 
             case .readOnly:
@@ -314,56 +271,48 @@ struct TransitionScreenSheet: View {
 
     private func loadInitialValues() async {
         isLoadingPrefill = true
-        let prefill = await fetchPrefill(prompt.ticketKey, transition.fields)
-        var initial = prefill
+        var initial = await fetchPrefill(prompt.ticketKey, transition.fields)
 
-        // Apply Jira field defaults for any field not already populated on the ticket
         for field in transition.fields where initial[field.id] == nil {
-            switch field.editKind {
-            case .singleOption(let isNumericID):
-                if let firstID = field.defaultOptionIDs.first,
-                   let match = field.allowedOptions.first(where: { $0.id == firstID })
-                {
-                    initial[field.id] = .singleOption(option: match, isNumericID: isNumericID)
-                }
-            case .multiOption:
-                let idSet = Set(field.defaultOptionIDs)
-                let matches = field.allowedOptions.filter { idSet.contains($0.id) }
-                if !matches.isEmpty {
-                    initial[field.id] = .multiOption(options: matches)
-                }
-            case .cascadingOption:
-                if let parentID = field.defaultOptionIDs.first,
-                   let parent = field.allowedOptions.first(where: { $0.id == parentID })
-                {
-                    let child = field.defaultChildOptionID.flatMap { cid in
-                        parent.children.first(where: { $0.id == cid })
-                    }
-                    initial[field.id] = .cascadingOption(parent: parent, child: child)
-                }
-            case .text:
-                if let text = field.defaultText, !text.isEmpty {
-                    initial[field.id] = .text(text)
-                }
-            case .richText:
-                if let text = field.defaultText, !text.isEmpty {
-                    initial[field.id] = .richText(text)
-                }
-            case .number:
-                if let text = field.defaultText, let num = Double(text) {
-                    initial[field.id] = .number(num)
-                }
-            case .date:
-                if let text = field.defaultText, !text.isEmpty {
-                    initial[field.id] = .date(text)
-                }
-            case .sprint, .user, .readOnly:
-                break
+            if let defaultPayload = Self.defaultPayload(for: field) {
+                initial[field.id] = defaultPayload
             }
         }
 
         fieldValues = initial
         isLoadingPrefill = false
+    }
+
+    private static func defaultPayload(for field: JiraTransitionField) -> DynamicFieldUpdatePayload? {
+        switch field.editKind {
+        case .singleOption(let isNumericID):
+            guard let firstID = field.defaultOptionIDs.first,
+                  let match = field.allowedOptions.first(where: { $0.id == firstID })
+            else { return nil }
+            return .singleOption(option: match, isNumericID: isNumericID)
+        case .multiOption:
+            let idSet = Set(field.defaultOptionIDs)
+            let matches = field.allowedOptions.filter { idSet.contains($0.id) }
+            return matches.isEmpty ? nil : .multiOption(options: matches)
+        case .cascadingOption:
+            guard let parentID = field.defaultOptionIDs.first,
+                  let parent = field.allowedOptions.first(where: { $0.id == parentID })
+            else { return nil }
+            let child = field.defaultChildOptionID.flatMap { cid in
+                parent.children.first(where: { $0.id == cid })
+            }
+            return .cascadingOption(parent: parent, child: child)
+        case .text:
+            return (field.defaultText?.isEmpty == false) ? .text(field.defaultText) : nil
+        case .richText:
+            return (field.defaultText?.isEmpty == false) ? .richText(field.defaultText) : nil
+        case .number:
+            return field.defaultText.flatMap(Double.init).map { .number($0) }
+        case .date:
+            return (field.defaultText?.isEmpty == false) ? .date(field.defaultText) : nil
+        case .sprint, .user, .readOnly:
+            return nil
+        }
     }
 
     private func setValue(_ payload: DynamicFieldUpdatePayload, for fieldID: String) {
@@ -372,20 +321,17 @@ struct TransitionScreenSheet: View {
         errorMessage = nil
     }
 
-    private func submit() {
+    private func submit(canSubmit: Bool) {
         guard canSubmit else { return }
         errorMessage = nil
         isSubmitting = true
 
         var fieldsToSend: [String: DynamicFieldUpdatePayload] = [:]
-        for field in transition.fields {
-            guard field.editKind != .readOnly else { continue }
-            guard let payload = fieldValues[field.id] else { continue }
-            // Send required fields always, plus any optional field the user explicitly modified
-            // (or pre-filled non-empty values for required fields).
-            if field.isRequired || modifiedFieldIDs.contains(field.id) {
-                fieldsToSend[field.id] = payload
-            }
+        for field in transition.fields where field.editKind != .readOnly {
+            guard let payload = fieldValues[field.id],
+                  field.isRequired || modifiedFieldIDs.contains(field.id)
+            else { continue }
+            fieldsToSend[field.id] = payload
         }
 
         let trimmedComment = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -446,30 +392,21 @@ struct TransitionScreenSheet: View {
     }
 }
 
-// MARK: - Field Controls
+// MARK: - Field Controls (Reusing Inspector Popovers & Shared Dropdown Chrome)
 
 private struct TransitionSingleOptionControl: View {
     let field: JiraTransitionField
-    let isNumericID: Bool
     let selected: DynamicFieldOption?
     let onSelect: (DynamicFieldOption?) -> Void
 
     @State private var showSearchPopover = false
-    @State private var filterText = ""
-
-    private var filteredOptions: [DynamicFieldOption] {
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return field.allowedOptions }
-        return field.allowedOptions.filter { $0.label.lowercased().contains(q) }
-    }
 
     var body: some View {
+        let placeholder = "Select \(field.name.lowercased())…"
         if field.allowedOptions.count <= 10 {
             Menu {
                 if !field.isRequired {
-                    Button("None") {
-                        onSelect(nil)
-                    }
+                    Button("None") { onSelect(nil) }
                     Divider()
                 }
                 ForEach(field.allowedOptions) { option in
@@ -484,79 +421,27 @@ private struct TransitionSingleOptionControl: View {
                     }
                 }
             } label: {
-                dropdownLabel(text: selected?.label, placeholder: "Select \(field.name.lowercased())…")
+                FieldDropdownTrigger(text: selected?.label, placeholder: placeholder)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
         } else {
             Button {
-                filterText = ""
                 showSearchPopover = true
             } label: {
-                dropdownLabel(text: selected?.label, placeholder: "Select \(field.name.lowercased())…")
+                FieldDropdownTrigger(text: selected?.label, placeholder: placeholder)
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showSearchPopover, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Filter \(field.name.lowercased())…", text: $filterText)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout)
-
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            if !field.isRequired {
-                                PopoverOptionRow(isSelected: selected == nil) {
-                                    Text("None")
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                } action: {
-                                    onSelect(nil)
-                                    showSearchPopover = false
-                                }
-                            }
-                            ForEach(filteredOptions) { option in
-                                PopoverOptionRow(isSelected: option.id == selected?.id) {
-                                    Text(option.label)
-                                        .font(.callout)
-                                        .foregroundStyle(.primary)
-                                } action: {
-                                    onSelect(option)
-                                    showSearchPopover = false
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 240)
-                }
-                .padding(10)
-                .frame(width: 280)
+                SingleOptionEditorPopover(
+                    title: field.name,
+                    options: field.allowedOptions,
+                    selectedID: selected?.id,
+                    allowsClear: !field.isRequired,
+                    onSelect: onSelect
+                )
             }
         }
-    }
-
-    private func dropdownLabel(text: String?, placeholder: String) -> some View {
-        HStack {
-            Text(text ?? placeholder)
-                .font(.callout)
-                .foregroundStyle(text == nil ? .tertiary : .primary)
-                .lineLimit(1)
-            Spacer()
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(nsColor: .controlBackgroundColor),
-            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-        )
-        .contentShape(Rectangle())
     }
 }
 
@@ -566,17 +451,6 @@ private struct TransitionMultiOptionControl: View {
     let onChange: ([DynamicFieldOption]) -> Void
 
     @State private var showPicker = false
-    @State private var filterText = ""
-
-    private var selectedIDs: Set<String> {
-        Set(selected.map(\.id))
-    }
-
-    private var filteredOptions: [DynamicFieldOption] {
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return field.allowedOptions }
-        return field.allowedOptions.filter { $0.label.lowercased().contains(q) }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -604,75 +478,22 @@ private struct TransitionMultiOptionControl: View {
             }
 
             Button {
-                filterText = ""
                 showPicker = true
             } label: {
-                HStack {
-                    Text(selected.isEmpty ? "Select \(field.name.lowercased())…" : "Add or edit \(field.name.lowercased())…")
-                        .font(.callout)
-                        .foregroundStyle(selected.isEmpty ? .tertiary : .secondary)
-                    Spacer()
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                FieldDropdownTrigger(
+                    text: selected.isEmpty ? nil : "Add or edit \(field.name.lowercased())…",
+                    placeholder: "Select \(field.name.lowercased())…"
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-                )
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showPicker, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Search \(field.name.lowercased())…", text: $filterText)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout)
-
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(filteredOptions) { option in
-                                let isChosen = selectedIDs.contains(option.id)
-                                Button {
-                                    toggle(option)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: isChosen ? "checkmark.square.fill" : "square")
-                                            .foregroundStyle(isChosen ? Color.accentColor : .secondary)
-                                        Text(option.label)
-                                            .font(.callout)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Spacer()
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 4)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .frame(height: 220)
-                }
-                .padding(10)
-                .frame(width: 280)
+                MultiOptionEditorPopover(
+                    title: field.name,
+                    options: field.allowedOptions,
+                    initialSelectedIDs: selected.map(\.id),
+                    onSave: onChange
+                )
             }
-        }
-    }
-
-    private func toggle(_ option: DynamicFieldOption) {
-        if selectedIDs.contains(option.id) {
-            onChange(selected.filter { $0.id != option.id })
-        } else {
-            onChange(selected + [option])
         }
     }
 }
@@ -691,22 +512,10 @@ private struct TransitionCascadingOptionControl: View {
                     Divider()
                 }
                 ForEach(field.allowedOptions) { parent in
-                    Button(parent.label) {
-                        onChange(parent, parent.children.first)
-                    }
+                    Button(parent.label) { onChange(parent, parent.children.first) }
                 }
             } label: {
-                Text(selectedParent?.label ?? "Select…")
-                    .font(.callout)
-                    .foregroundStyle(selectedParent == nil ? .tertiary : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-                    )
+                FieldDropdownTrigger(text: selectedParent?.label, placeholder: "Select…", showsChevron: false)
             }
             .menuStyle(.borderlessButton)
 
@@ -715,22 +524,10 @@ private struct TransitionCascadingOptionControl: View {
                     Button("None") { onChange(parent, nil) }
                     Divider()
                     ForEach(parent.children) { child in
-                        Button(child.label) {
-                            onChange(parent, child)
-                        }
+                        Button(child.label) { onChange(parent, child) }
                     }
                 } label: {
-                    Text(selectedChild?.label ?? "Sub-option…")
-                        .font(.callout)
-                        .foregroundStyle(selectedChild == nil ? .tertiary : .primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-                        )
+                    FieldDropdownTrigger(text: selectedChild?.label, placeholder: "Sub-option…", showsChevron: false)
                 }
                 .menuStyle(.borderlessButton)
             }
@@ -747,9 +544,7 @@ private struct TransitionSprintControl: View {
     var body: some View {
         Menu {
             if !isRequired {
-                Button("Backlog (No Sprint)") {
-                    onSelect(nil)
-                }
+                Button("Backlog (No Sprint)") { onSelect(nil) }
                 Divider()
             }
             ForEach(availableSprints) { sprint in
@@ -764,24 +559,7 @@ private struct TransitionSprintControl: View {
                 }
             }
         } label: {
-            HStack {
-                Text(selectedSprint?.name ?? "Select sprint…")
-                    .font(.callout)
-                    .foregroundStyle(selectedSprint == nil ? .tertiary : .primary)
-                    .lineLimit(1)
-                Spacer()
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-            )
+            FieldDropdownTrigger(text: selectedSprint?.name, placeholder: "Select sprint…")
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -793,21 +571,14 @@ private struct TransitionDateControl: View {
     let isRequired: Bool
     let onChange: (String?) -> Void
 
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-
     var body: some View {
         HStack(spacing: 8) {
-            if let isoDate, let parsed = Self.formatter.date(from: isoDate) {
+            if let isoDate, let parsed = ISO8601DateOnlyFormatter.date(from: isoDate) {
                 DatePicker(
                     "",
                     selection: Binding(
                         get: { parsed },
-                        set: { onChange(Self.formatter.string(from: $0)) }
+                        set: { onChange(ISO8601DateOnlyFormatter.string(from: $0)) }
                     ),
                     displayedComponents: .date
                 )
@@ -815,16 +586,14 @@ private struct TransitionDateControl: View {
                 .datePickerStyle(.field)
 
                 if !isRequired {
-                    Button("Clear") {
-                        onChange(nil)
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Button("Clear") { onChange(nil) }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } else {
                 Button("Set Date") {
-                    onChange(Self.formatter.string(from: Date()))
+                    onChange(ISO8601DateOnlyFormatter.string(from: Date()))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -847,31 +616,11 @@ private struct TransitionUserControl: View {
         Button {
             showPicker = true
         } label: {
-            HStack(spacing: 6) {
+            FieldDropdownTrigger(text: selectedUser?.displayName, placeholder: "Select user…") {
                 if let user = selectedUser {
                     AvatarView(assignee: user, size: 18)
-                    Text(user.displayName)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                } else {
-                    Text("Select user…")
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
                 }
-                Spacer()
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showPicker, arrowEdge: .bottom) {
