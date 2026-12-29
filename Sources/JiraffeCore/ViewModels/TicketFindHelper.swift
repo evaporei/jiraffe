@@ -14,7 +14,7 @@ public struct TicketFindMatch: Sendable, Equatable, Identifiable {
 
 public enum TicketFindHelper {
     /// Finds all case-insensitive occurrences of `query` across a `TicketDetail` in visual reading order,
-    /// returning scroll target IDs so `ScrollViewReader` can jump directly to each match.
+    /// scanning leaf strings directly without temporary joined-string allocations.
     public static func findMatches(in detail: TicketDetail, query: String) -> [TicketFindMatch] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return [] }
@@ -22,7 +22,8 @@ public enum TicketFindHelper {
         var matches: [TicketFindMatch] = []
         var counter = 0
 
-        func appendMatches(in text: String, scrollTargetID: String, sectionLabel: String) {
+        func appendMatches(in text: String?, scrollTargetID: String, sectionLabel: String) {
+            guard let text, !text.isEmpty else { return }
             let hits = occurrenceCount(of: needle, in: text)
             guard hits > 0 else { return }
             for _ in 0..<hits {
@@ -37,91 +38,74 @@ public enum TicketFindHelper {
             }
         }
 
+        func appendBlockMatches(in block: RichBlock, scrollTargetID: String, sectionLabel: String) {
+            visitText(in: block) { text in
+                appendMatches(in: text, scrollTargetID: scrollTargetID, sectionLabel: sectionLabel)
+            }
+        }
+
         // 1. Header (key + summary)
         appendMatches(in: detail.key, scrollTargetID: "ticket-header", sectionLabel: "Header")
         appendMatches(in: detail.summary, scrollTargetID: "ticket-header", sectionLabel: "Title")
 
         // 2. Description blocks
         for block in detail.descriptionBlocks {
-            appendMatches(
-                in: plainText(for: block),
+            appendBlockMatches(
+                in: block,
                 scrollTargetID: "desc-\(block.id)",
                 sectionLabel: "Description"
             )
         }
 
         // 3. Populated rich-text custom fields
-        for field in detail.populatedRichTextFields {
-            if case .richText(let blocks) = field.value {
-                for block in blocks {
-                    appendMatches(
-                        in: plainText(for: block),
-                        scrollTargetID: "rf-\(field.id)-\(block.id)",
-                        sectionLabel: field.name
-                    )
-                }
+        for field in detail.dynamicFields {
+            guard case .richText(let blocks) = field.value, !blocks.isEmpty else { continue }
+            for block in blocks {
+                appendBlockMatches(
+                    in: block,
+                    scrollTargetID: "rf-\(field.id)-\(block.id)",
+                    sectionLabel: field.name
+                )
             }
         }
 
         // 4. Subtasks
         for subtask in detail.subtasks {
-            let combined = "\(subtask.key) \(subtask.summary) \(subtask.status.name)"
-            appendMatches(
-                in: combined,
-                scrollTargetID: "subtask-\(subtask.id)",
-                sectionLabel: "Subtasks"
-            )
+            let target = "subtask-\(subtask.id)"
+            appendMatches(in: subtask.key, scrollTargetID: target, sectionLabel: "Subtasks")
+            appendMatches(in: subtask.summary, scrollTargetID: target, sectionLabel: "Subtasks")
+            appendMatches(in: subtask.status.name, scrollTargetID: target, sectionLabel: "Subtasks")
         }
 
         // 5. Linked work items
         for linked in detail.linkedIssues {
-            let combined = [
-                linked.relationship,
-                linked.key,
-                linked.summary,
-                linked.priorityName ?? "",
-                linked.assignee?.displayName ?? "",
-                linked.status.name
-            ].joined(separator: " ")
-            appendMatches(
-                in: combined,
-                scrollTargetID: "linked-\(linked.id)",
-                sectionLabel: "Linked work items"
-            )
+            let target = "linked-\(linked.id)"
+            appendMatches(in: linked.relationship, scrollTargetID: target, sectionLabel: "Linked work items")
+            appendMatches(in: linked.key, scrollTargetID: target, sectionLabel: "Linked work items")
+            appendMatches(in: linked.summary, scrollTargetID: target, sectionLabel: "Linked work items")
+            appendMatches(in: linked.priorityName, scrollTargetID: target, sectionLabel: "Linked work items")
+            appendMatches(in: linked.assignee?.displayName, scrollTargetID: target, sectionLabel: "Linked work items")
+            appendMatches(in: linked.status.name, scrollTargetID: target, sectionLabel: "Linked work items")
         }
 
-        // 6. Comments (newest first, matching visual order on ticket page)
+        // 6. Comments (pre-sorted newest first, matching visual order on ticket page)
         for comment in detail.commentsNewestFirst {
-            var parts: [String] = []
-            if let author = comment.author?.displayName {
-                parts.append(author)
-            }
+            let target = "comment-\(comment.id)"
+            appendMatches(in: comment.author?.displayName, scrollTargetID: target, sectionLabel: "Comments")
             for block in comment.blocks {
-                parts.append(plainText(for: block))
+                appendBlockMatches(in: block, scrollTargetID: target, sectionLabel: "Comments")
             }
-            appendMatches(
-                in: parts.joined(separator: "\n"),
-                scrollTargetID: "comment-\(comment.id)",
-                sectionLabel: "Comments"
-            )
         }
 
         // 7. Development Pull Requests
         for pr in detail.pullRequests {
-            let combined = [
-                pr.id,
-                pr.title,
-                pr.repositoryName ?? "",
-                pr.sourceBranch ?? "",
-                pr.destinationBranch ?? "",
-                pr.authorName ?? "",
-                pr.status.displayLabel
-            ].joined(separator: " ")
-            appendMatches(
-                in: combined,
-                scrollTargetID: "development-section",
-                sectionLabel: "Development"
-            )
+            appendMatches(in: pr.id, scrollTargetID: "development-section", sectionLabel: "Development")
+            appendMatches(in: pr.title, scrollTargetID: "development-section", sectionLabel: "Development")
+            appendMatches(in: pr.repositoryName, scrollTargetID: "development-section", sectionLabel: "Development")
+            appendMatches(in: pr.sourceBranch, scrollTargetID: "development-section", sectionLabel: "Development")
+            appendMatches(in: pr.destinationBranch, scrollTargetID: "development-section", sectionLabel: "Development")
+            appendMatches(in: pr.authorName, scrollTargetID: "development-section", sectionLabel: "Development")
+            appendMatches(in: pr.status.displayLabel, scrollTargetID: "development-section", sectionLabel: "Development")
         }
 
         return matches
@@ -142,6 +126,25 @@ public enum TicketFindHelper {
             searchStart = range.upperBound
         }
         return count
+    }
+
+    private static func visitText(in block: RichBlock, _ visit: (String) -> Void) {
+        switch block {
+        case .heading(_, _, let md), .paragraph(_, let md), .blockquote(_, let md):
+            visit(md)
+        case .bulletList(_, let items), .orderedList(_, let items):
+            for item in items { visit(item) }
+        case .codeBlock(_, _, let code):
+            visit(code)
+        case .panel(_, _, let nested):
+            for child in nested { visitText(in: child, visit) }
+        case .rule:
+            break
+        case .table(_, let rows):
+            for row in rows {
+                for cell in row { visit(cell) }
+            }
+        }
     }
 
     public static func plainText(for block: RichBlock) -> String {

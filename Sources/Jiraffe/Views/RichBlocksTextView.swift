@@ -11,7 +11,7 @@ struct RichBlocksView: View {
     var blockIDPrefix: String? = nil
     var activeScrollTargetID: String? = nil
 
-    @Environment(ZoomController.self) private var zoomController
+    @Environment(\.zoomMetrics) private var metrics
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
 
@@ -21,7 +21,7 @@ struct RichBlocksView: View {
             highlightQuery: highlightQuery,
             blockIDPrefix: blockIDPrefix,
             activeScrollTargetID: activeScrollTargetID,
-            scale: zoomController.scale,
+            scale: Double(metrics.scale),
             colorScheme: colorScheme,
             onOpenURL: { url in
                 openURL(url)
@@ -42,7 +42,7 @@ private struct RichBlocksAppKitView: NSViewRepresentable {
     let colorScheme: ColorScheme
     let onOpenURL: (URL) -> Void
 
-    struct RenderSignature: Equatable {
+    struct RenderSignature: Equatable, Hashable {
         let blocks: [RichBlock]
         let highlightQuery: String
         let blockIDPrefix: String?
@@ -120,13 +120,15 @@ private struct RichBlocksAppKitView: NSViewRepresentable {
 
         if coordinator.lastSignature != signature {
             coordinator.lastSignature = signature
-            let document = RichDocumentBuilder.build(
-                blocks: blocks,
-                highlightQuery: highlightQuery,
-                blockIDPrefix: blockIDPrefix,
-                activeScrollTargetID: activeScrollTargetID,
-                scale: scale
-            )
+            let document = RichDocumentCache.shared.document(for: signature) {
+                RichDocumentBuilder.build(
+                    blocks: blocks,
+                    highlightQuery: highlightQuery,
+                    blockIDPrefix: blockIDPrefix,
+                    activeScrollTargetID: activeScrollTargetID,
+                    scale: scale
+                )
+            }
             textView.apply(document: document, scale: CGFloat(scale))
         }
 
@@ -144,7 +146,41 @@ private struct RichBlocksAppKitView: NSViewRepresentable {
     }
 }
 
-// MARK: - Built Document Model
+// MARK: - Built Document Model & Cache
+
+@MainActor
+private final class RichDocumentCache {
+    static let shared = RichDocumentCache()
+
+    private final class Entry {
+        let signature: RichBlocksAppKitView.RenderSignature
+        let document: RichDocument
+
+        init(signature: RichBlocksAppKitView.RenderSignature, document: RichDocument) {
+            self.signature = signature
+            self.document = document
+        }
+    }
+
+    private let cache = NSCache<NSNumber, Entry>()
+
+    private init() {
+        cache.countLimit = 128
+    }
+
+    func document(
+        for signature: RichBlocksAppKitView.RenderSignature,
+        build: () -> RichDocument
+    ) -> RichDocument {
+        let key = NSNumber(value: signature.hashValue)
+        if let hit = cache.object(forKey: key), hit.signature == signature {
+            return hit.document
+        }
+        let built = build()
+        cache.setObject(Entry(signature: signature, document: built), forKey: key)
+        return built
+    }
+}
 
 private struct RichDocument {
     struct DecorationSpan: Equatable {
@@ -163,6 +199,7 @@ private struct RichDocument {
     }
 
     let attributedString: NSAttributedString
+    /// Pre-sorted in draw order (outermost nesting depth first) so `drawBackground` never sorts on paint frames.
     let decorations: [DecorationSpan]
     let blockRanges: [String: NSRange]
     let needsTopBoxInset: Bool
@@ -175,6 +212,10 @@ private final class RichDocumentTextView: NSTextView {
     private var decorations: [RichDocument.DecorationSpan] = []
     private var blockRanges: [String: NSRange] = [:]
     private var zoomScale: CGFloat = 1.0
+    private var documentRevision: Int = 0
+    private var cachedMeasuredRevision: Int = -1
+    private var cachedMeasuredWidth: CGFloat = -1
+    private var cachedMeasuredSize: CGSize = .zero
 
     static func makeTextKit1() -> RichDocumentTextView {
         let textStorage = NSTextStorage()
@@ -230,9 +271,8 @@ private final class RichDocumentTextView: NSTextView {
             setSelectedRange(previousSelection)
         }
 
-        if let textContainer {
-            layoutManager?.ensureLayout(for: textContainer)
-        }
+        documentRevision &+= 1
+        cachedMeasuredRevision = -1
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
@@ -250,6 +290,9 @@ private final class RichDocumentTextView: NSTextView {
     }
 
     func measuredSize(forWidth width: CGFloat) -> CGSize {
+        if cachedMeasuredRevision == documentRevision, abs(cachedMeasuredWidth - width) <= 0.5 {
+            return cachedMeasuredSize
+        }
         guard let textContainer, let layoutManager else {
             return CGSize(width: width, height: 1)
         }
@@ -263,8 +306,11 @@ private final class RichDocumentTextView: NSTextView {
         }
         layoutManager.ensureLayout(for: textContainer)
         let usedRect = layoutManager.usedRect(for: textContainer)
-        let height = max(1, ceil(usedRect.height + inset.height * 2))
-        return CGSize(width: width, height: height)
+        let size = CGSize(width: width, height: max(1, ceil(usedRect.height + inset.height * 2)))
+        cachedMeasuredRevision = documentRevision
+        cachedMeasuredWidth = width
+        cachedMeasuredSize = size
+        return size
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -289,15 +335,8 @@ private final class RichDocumentTextView: NSTextView {
     private func drawDecorations(in dirtyRect: NSRect) {
         guard !decorations.isEmpty else { return }
 
-        // Draw outer decorations first so nested code blocks / quotes sit cleanly inside panels.
-        let ordered = decorations.sorted { lhs, rhs in
-            if lhs.nestingDepth != rhs.nestingDepth {
-                return lhs.nestingDepth < rhs.nestingDepth
-            }
-            return drawOrder(lhs.kind) < drawOrder(rhs.kind)
-        }
-
-        for span in ordered {
+        // Decorations are pre-sorted in draw order by RichDocumentBuilder.build.
+        for span in decorations {
             if case .inlineCode = span.kind {
                 let pillRects = inlineCodeLineRects(for: span.range)
                 let radius = min(4, max(2.5, 3.5 * zoomScale))
@@ -390,17 +429,6 @@ private final class RichDocumentTextView: NSTextView {
                 NSColor.separatorColor.withAlphaComponent(0.75).setFill()
                 lineRect.fill()
             }
-        }
-    }
-
-    private func drawOrder(_ kind: RichDocument.DecorationSpan.Kind) -> Int {
-        switch kind {
-        case .activeFindBlock: return 0
-        case .panel: return 1
-        case .codeBlock: return 2
-        case .blockquote: return 3
-        case .rule: return 4
-        case .inlineCode: return 5
         }
     }
 
@@ -985,13 +1013,31 @@ private enum RichDocumentBuilder {
             }
         }()
 
+        let sortedDecorations = decorations.sorted { lhs, rhs in
+            if lhs.nestingDepth != rhs.nestingDepth {
+                return lhs.nestingDepth < rhs.nestingDepth
+            }
+            return drawOrder(lhs.kind) < drawOrder(rhs.kind)
+        }
+
         return RichDocument(
             attributedString: output,
-            decorations: decorations,
+            decorations: sortedDecorations,
             blockRanges: blockRanges,
             needsTopBoxInset: needsTopBoxInset,
             needsBottomBoxInset: needsBottomBoxInset
         )
+    }
+
+    private static func drawOrder(_ kind: RichDocument.DecorationSpan.Kind) -> Int {
+        switch kind {
+        case .activeFindBlock: return 0
+        case .panel: return 1
+        case .codeBlock: return 2
+        case .blockquote: return 3
+        case .rule: return 4
+        case .inlineCode: return 5
+        }
     }
 
     private static let inlineCodeAttributeKey = NSAttributedString.Key("JiraffeInlineCode")
