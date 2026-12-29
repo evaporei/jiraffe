@@ -532,6 +532,31 @@ public enum TempoWeekMath {
         return (weekday == 1 || weekday == 7) ? 0 : 8 * 3600
     }
 
+    /// Maps a pointer position across the 7-day calendar grid to a clamped day index and 15m-snapped start time,
+    /// preserving the vertical grab offset inside the dragged worklog card.
+    public static func snapMovedWorklog(
+        pointerX: Double,
+        pointerY: Double,
+        grabOffsetY: Double,
+        durationSeconds: Int,
+        hourHeight: Double,
+        gridWidth: Double,
+        dayCount: Int
+    ) -> (dayIndex: Int, startTimeSeconds: Int) {
+        let safeDayCount = max(1, dayCount)
+        let colWidth = max(1.0, gridWidth / Double(safeDayCount))
+        let rawDay = Int(floor(pointerX / colWidth))
+        let dayIndex = max(0, min(safeDayCount - 1, rawDay))
+
+        let safeHourHeight = max(1.0, hourHeight)
+        let topY = pointerY - grabOffsetY
+        let rawSeconds = (topY / safeHourHeight) * 3600.0
+        let snapped = Int((rawSeconds / 900.0).rounded()) * 900
+        let maxStart = max(0, 86_400 - max(900, durationSeconds))
+        let clampedStart = max(0, min(maxStart, snapped))
+        return (dayIndex, clampedStart)
+    }
+
     /// Assigns non-overlapping horizontal columns to worklogs in a day so overlapping entries sit side-by-side.
     public static func layoutWorklogs(_ worklogs: [TempoWorklog], minimumVisualSeconds: Int = 900) -> [TempoPositionedWorklog] {
         let entries = worklogs.map { TempoCalendarEntry.worklog($0) }

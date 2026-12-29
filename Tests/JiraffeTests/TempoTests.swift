@@ -771,6 +771,167 @@ struct TempoTests {
         let reloadedAgain = TempoViewModel(persistenceStore: persistence)
         #expect(reloadedAgain.favoriteIssues.map(\.key) == ["DEMO-410"])
     }
+
+    @Test("Snaps dragged worklogs across days and times while preserving grab offset and bounds")
+    func snapsDraggedWorklogAcrossDaysAndTimes() {
+        // 7 columns across 700pt (100pt each), 60pt per hour (15pt per 15m)
+        // Worklog is 2h (7200s) starting at 09:00 (y=540); user grabs at 09:30 (grabOffsetY=30).
+        // Dragging right into Wed (col 2, x=240) and down so pointer is at y=645 -> topY=615 (10:15)
+        let moved = TempoWeekMath.snapMovedWorklog(
+            pointerX: 240,
+            pointerY: 645,
+            grabOffsetY: 30,
+            durationSeconds: 7200,
+            hourHeight: 60,
+            gridWidth: 700,
+            dayCount: 7
+        )
+        #expect(moved.dayIndex == 2)
+        #expect(moved.startTimeSeconds == 10 * 3600 + 15 * 60)
+
+        // Clamps left edge and top midnight
+        let clampedTopLeft = TempoWeekMath.snapMovedWorklog(
+            pointerX: -50,
+            pointerY: -20,
+            grabOffsetY: 15,
+            durationSeconds: 3600,
+            hourHeight: 60,
+            gridWidth: 700,
+            dayCount: 7
+        )
+        #expect(clampedTopLeft.dayIndex == 0)
+        #expect(clampedTopLeft.startTimeSeconds == 0)
+
+        // Clamps right edge and bottom (2h card cannot start past 22:00)
+        let clampedBottomRight = TempoWeekMath.snapMovedWorklog(
+            pointerX: 900,
+            pointerY: 2000,
+            grabOffsetY: 0,
+            durationSeconds: 7200,
+            hourHeight: 60,
+            gridWidth: 700,
+            dayCount: 7
+        )
+        #expect(clampedBottomRight.dayIndex == 6)
+        #expect(clampedBottomRight.startTimeSeconds == 22 * 3600)
+    }
+
+    @Test("Moves a logged Tempo worklog to another day via PUT and updates both days' totals")
+    @MainActor
+    func movesWorklogAcrossDays() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jiraffe-tempo-move-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let envURL = tempDir.appendingPathComponent(".env")
+        try """
+        JIRA_BASE_URL=https://demo.atlassian.net
+        JIRA_EMAIL=dev@example.com
+        JIRA_BOARD_ID=42
+        ATTLASIAN_API_KEY=jira-key
+        TEMPO_API_TOKEN=tempo-key
+        """.write(to: envURL, atomically: true, encoding: .utf8)
+
+        let provider = CredentialProvider(
+            defaultDotEnvURL: envURL,
+            keychain: InMemoryTempoKeychain(),
+            tempoKeychain: InMemoryTempoKeychain(),
+            defaultsSuiteName: "com.jiraffe.tests.tempo-move.\(UUID().uuidString)"
+        )
+
+        let transport = MockTempoTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/rest/api/3/myself" {
+                return (#"{"accountId": "712020:acc-9", "displayName": "Grace Hopper"}"#, 200)
+            }
+            if url.path == "/4/worklogs/user/712020:acc-9" {
+                return (
+                    """
+                    {
+                      "metadata": {},
+                      "results": [
+                        {
+                          "tempoWorklogId": 99901,
+                          "issue": { "id": 10410 },
+                          "timeSpentSeconds": 3600,
+                          "billableSeconds": 3600,
+                          "startDate": "2026-12-28",
+                          "startTime": "09:00:00",
+                          "description": "Monday block"
+                        }
+                      ]
+                    }
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/user-schedule/712020:acc-9" {
+                return (#"{"results": []}"#, 200)
+            }
+            if url.path == "/rest/api/3/search/jql" {
+                let query = url.query?.removingPercentEncoding ?? ""
+                if query.contains("expand=changelog") { return (#"{"issues": []}"#, 200) }
+                return (
+                    """
+                    {"issues": [{"id": "10410", "key": "DEMO-410", "fields": {"summary": "Movable", "issuetype": {"name": "Story"}}}]}
+                    """,
+                    200
+                )
+            }
+            if url.path == "/4/worklogs/99901", request.httpMethod == "PUT" {
+                let bodyData = try #require(request.httpBody)
+                let json = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+                #expect(json["startDate"] as? String == "2026-12-30")
+                #expect(json["startTime"] as? String == "14:30:00")
+                #expect(json["timeSpentSeconds"] as? Int == 3600)
+                return (
+                    """
+                    {
+                      "tempoWorklogId": 99901,
+                      "issue": { "id": 10410 },
+                      "timeSpentSeconds": 3600,
+                      "billableSeconds": 3600,
+                      "startDate": "2026-12-30",
+                      "startTime": "14:30:00",
+                      "description": "Monday block"
+                    }
+                    """,
+                    200
+                )
+            }
+            return ("{}", 404)
+        }
+
+        let calendar = TempoWeekMath.isoCalendar
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12)))
+        let wednesday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 12)))
+
+        let vm = TempoViewModel(
+            initialDate: monday,
+            credentialProvider: provider,
+            persistenceStore: .disabled,
+            transport: transport
+        )
+        await vm.refresh()
+        #expect(vm.displayDays[0].loggedSeconds == 3600)
+        #expect(vm.displayDays[2].loggedSeconds == 0)
+
+        let original = try #require(vm.displayDays[0].worklogs.first)
+        let moved = try await vm.updateWorklog(
+            original,
+            date: wednesday,
+            startTimeSeconds: 14 * 3600 + 30 * 60,
+            timeSpentSeconds: 3600,
+            description: original.description
+        )
+        #expect(moved.startDate == "2026-12-30")
+        #expect(moved.startTimeSeconds == 14 * 3600 + 30 * 60)
+        #expect(vm.displayDays[0].worklogs.isEmpty)
+        #expect(vm.displayDays[0].loggedSeconds == 0)
+        #expect(vm.displayDays[2].worklogs.count == 1)
+        #expect(vm.displayDays[2].loggedSeconds == 3600)
+    }
 }
 
 private final class InMemoryTempoKeychain: KeychainTokenStore, @unchecked Sendable {

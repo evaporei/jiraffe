@@ -2,6 +2,14 @@ import AppKit
 import JiraffeCore
 import SwiftUI
 
+private struct ActiveWorklogMoveDrag {
+    let worklog: TempoWorklog
+    let sourceDayIndex: Int
+    let grabOffsetY: CGFloat
+    var targetDayIndex: Int
+    var targetStartSeconds: Int
+}
+
 struct TempoWeekView: View {
     @Bindable var viewModel: TempoViewModel
     let knownTickets: [Ticket]
@@ -12,8 +20,11 @@ struct TempoWeekView: View {
     @Environment(ZoomController.self) private var zoomController
     @State private var selectedEntryID: String?
     @State private var logTimeDraft: TempoLogTimeDraft?
+    @State private var activeMoveDrag: ActiveWorklogMoveDrag?
     @State private var actionErrorMessage: String?
     @State private var hasAutoScrolled = false
+
+    private static let weekGridCoordinateSpace = "tempo-week-grid"
 
     private var metrics: ZoomMetrics {
         zoomController.metrics
@@ -507,69 +518,133 @@ struct TempoWeekView: View {
                         }
                     }
 
-                    // 7 day columns
-                    HStack(alignment: .top, spacing: 0) {
-                        ForEach(days) { day in
-                            TempoDayGridColumn(
-                                day: day,
-                                isToday: day.dateKey == todayKey,
-                                showSuggestions: viewModel.showSuggestions,
-                                canLogTime: !viewModel.isMissingTempoToken,
-                                hourHeight: hourHeight,
-                                totalHeight: totalHeight,
-                                baseURL: baseURL,
-                                selectedEntryID: $selectedEntryID,
-                                onOpenTicket: onOpenTicket,
-                                onSelectTimeRange: { startSeconds, durationSeconds in
-                                    selectedEntryID = nil
-                                    logTimeDraft = TempoLogTimeDraft(
-                                        date: day.date,
-                                        startTimeSeconds: startSeconds,
-                                        durationSeconds: durationSeconds
+                    // 7 day columns in a shared coordinate space for same-day and cross-day worklog dragging
+                    GeometryReader { gridGeo in
+                        let gridWidth = max(1, gridGeo.size.width)
+                        let dayColumnWidth = gridWidth / CGFloat(max(1, days.count))
+
+                        ZStack(alignment: .topLeading) {
+                            HStack(alignment: .top, spacing: 0) {
+                                ForEach(Array(days.enumerated()), id: \.element.id) { dayIdx, day in
+                                    TempoDayGridColumn(
+                                        day: day,
+                                        isToday: day.dateKey == todayKey,
+                                        isMoveDropTarget: activeMoveDrag?.targetDayIndex == dayIdx,
+                                        movingWorklogID: activeMoveDrag?.worklog.id,
+                                        showSuggestions: viewModel.showSuggestions,
+                                        canLogTime: !viewModel.isMissingTempoToken,
+                                        hourHeight: hourHeight,
+                                        totalHeight: totalHeight,
+                                        baseURL: baseURL,
+                                        weekGridCoordinateSpace: Self.weekGridCoordinateSpace,
+                                        selectedEntryID: $selectedEntryID,
+                                        onOpenTicket: onOpenTicket,
+                                        onSelectTimeRange: { startSeconds, durationSeconds in
+                                            selectedEntryID = nil
+                                            logTimeDraft = TempoLogTimeDraft(
+                                                date: day.date,
+                                                startTimeSeconds: startSeconds,
+                                                durationSeconds: durationSeconds
+                                            )
+                                        },
+                                        onLogSuggestion: { suggestion in
+                                            selectedEntryID = nil
+                                            logTimeDraft = TempoLogTimeDraft(
+                                                date: day.date,
+                                                startTimeSeconds: suggestion.startTimeSeconds,
+                                                durationSeconds: suggestion.durationSeconds,
+                                                preselectedIssue: suggestion.issue,
+                                                initialDescription: suggestion.reasonSummary
+                                            )
+                                        },
+                                        onDeleteWorklog: { worklog in
+                                            deleteWorklog(worklog)
+                                        },
+                                        onEditWorklog: { worklog in
+                                            selectedEntryID = nil
+                                            logTimeDraft = TempoLogTimeDraft(
+                                                date: day.date,
+                                                startTimeSeconds: worklog.startTimeSeconds,
+                                                durationSeconds: worklog.timeSpentSeconds,
+                                                preselectedIssue: worklog.issue ?? TempoIssueSummary(
+                                                    id: worklog.issueId,
+                                                    key: worklog.displayKey,
+                                                    summary: worklog.displayTitle,
+                                                    issueTypeName: worklog.issueTypeName
+                                                ),
+                                                initialDescription: worklog.description ?? "",
+                                                editingWorklog: worklog
+                                            )
+                                        },
+                                        onResizeWorklog: { worklog, newStart, newDuration in
+                                            resizeWorklog(worklog, startTimeSeconds: newStart, durationSeconds: newDuration)
+                                        },
+                                        onMoveDragChanged: { worklog, startLocation, currentLocation in
+                                            selectedEntryID = nil
+                                            let cardTopY = CGFloat(worklog.startTimeSeconds) / 3600.0 * hourHeight
+                                            let grabOffsetY: CGFloat
+                                            if let existing = activeMoveDrag, existing.worklog.id == worklog.id {
+                                                grabOffsetY = existing.grabOffsetY
+                                            } else {
+                                                grabOffsetY = startLocation.y - cardTopY
+                                            }
+                                            let snapped = TempoWeekMath.snapMovedWorklog(
+                                                pointerX: Double(currentLocation.x),
+                                                pointerY: Double(currentLocation.y),
+                                                grabOffsetY: Double(grabOffsetY),
+                                                durationSeconds: worklog.timeSpentSeconds,
+                                                hourHeight: Double(hourHeight),
+                                                gridWidth: Double(gridWidth),
+                                                dayCount: days.count
+                                            )
+                                            activeMoveDrag = ActiveWorklogMoveDrag(
+                                                worklog: worklog,
+                                                sourceDayIndex: dayIdx,
+                                                grabOffsetY: grabOffsetY,
+                                                targetDayIndex: snapped.dayIndex,
+                                                targetStartSeconds: snapped.startTimeSeconds
+                                            )
+                                        },
+                                        onMoveDragEnded: {
+                                            guard let drag = activeMoveDrag else { return }
+                                            activeMoveDrag = nil
+                                            guard days.indices.contains(drag.targetDayIndex) else { return }
+                                            let destinationDay = days[drag.targetDayIndex]
+                                            let didMoveDay = destinationDay.dateKey != drag.worklog.startDate
+                                            let didMoveTime = drag.targetStartSeconds != drag.worklog.startTimeSeconds
+                                            if didMoveDay || didMoveTime {
+                                                moveWorklog(
+                                                    drag.worklog,
+                                                    toDate: destinationDay.date,
+                                                    startTimeSeconds: drag.targetStartSeconds
+                                                )
+                                            }
+                                        },
+                                        isFavoriteIssue: { key in
+                                            viewModel.isFavoriteIssue(key: key)
+                                        },
+                                        onToggleFavoriteIssue: { issue in
+                                            viewModel.toggleFavoriteIssue(issue)
+                                        }
                                     )
-                                },
-                                onLogSuggestion: { suggestion in
-                                    selectedEntryID = nil
-                                    logTimeDraft = TempoLogTimeDraft(
-                                        date: day.date,
-                                        startTimeSeconds: suggestion.startTimeSeconds,
-                                        durationSeconds: suggestion.durationSeconds,
-                                        preselectedIssue: suggestion.issue,
-                                        initialDescription: suggestion.reasonSummary
-                                    )
-                                },
-                                onDeleteWorklog: { worklog in
-                                    deleteWorklog(worklog)
-                                },
-                                onEditWorklog: { worklog in
-                                    selectedEntryID = nil
-                                    logTimeDraft = TempoLogTimeDraft(
-                                        date: day.date,
-                                        startTimeSeconds: worklog.startTimeSeconds,
-                                        durationSeconds: worklog.timeSpentSeconds,
-                                        preselectedIssue: worklog.issue ?? TempoIssueSummary(
-                                            id: worklog.issueId,
-                                            key: worklog.displayKey,
-                                            summary: worklog.displayTitle,
-                                            issueTypeName: worklog.issueTypeName
-                                        ),
-                                        initialDescription: worklog.description ?? "",
-                                        editingWorklog: worklog
-                                    )
-                                },
-                                onResizeWorklog: { worklog, newStart, newDuration in
-                                    resizeWorklog(worklog, startTimeSeconds: newStart, durationSeconds: newDuration)
-                                },
-                                isFavoriteIssue: { key in
-                                    viewModel.isFavoriteIssue(key: key)
-                                },
-                                onToggleFavoriteIssue: { issue in
-                                    viewModel.toggleFavoriteIssue(issue)
+                                    .frame(width: dayColumnWidth)
                                 }
-                            )
-                            .frame(maxWidth: .infinity)
+                            }
+
+                            // Floating ghost preview while dragging a worklog within or across days
+                            if let drag = activeMoveDrag, days.indices.contains(drag.targetDayIndex) {
+                                moveDragGhostCard(
+                                    drag: drag,
+                                    destinationDay: days[drag.targetDayIndex],
+                                    dayColumnWidth: dayColumnWidth
+                                )
+                                .zIndex(100)
+                                .allowsHitTesting(false)
+                            }
                         }
+                        .coordinateSpace(name: Self.weekGridCoordinateSpace)
                     }
+                    .frame(height: totalHeight)
                 }
                 .padding(.bottom, metrics.pt(16))
             }
@@ -631,6 +706,63 @@ struct TempoWeekView: View {
         }
     }
 
+    private func moveDragGhostCard(
+        drag: ActiveWorklogMoveDrag,
+        destinationDay: TempoDayColumn,
+        dayColumnWidth: CGFloat
+    ) -> some View {
+        let y = CGFloat(drag.targetStartSeconds) / 3600.0 * hourHeight
+        let rawHeight = CGFloat(drag.worklog.timeSpentSeconds) / 3600.0 * hourHeight
+        let cardHeight = max(metrics.pt(22), rawHeight - 2)
+        let cardWidth = max(20, dayColumnWidth - 6)
+        let x = CGFloat(drag.targetDayIndex) * dayColumnWidth + 3
+        let endSeconds = min(86_400, drag.targetStartSeconds + drag.worklog.timeSpentSeconds)
+        let timeLabel = "\(TempoDurationFormatter.formatClock(secondsFromMidnight: drag.targetStartSeconds)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: endSeconds))"
+        let headerBadge = drag.targetDayIndex != drag.sourceDayIndex
+            ? "\(weekdayShort(destinationDay.date)) \(dayNumber(destinationDay.date)) · \(timeLabel)"
+            : timeLabel
+
+        return VStack(alignment: .leading, spacing: metrics.pt(2)) {
+            HStack(spacing: 4) {
+                Text(headerBadge)
+                    .font(metrics.font(9.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.accentColor, in: Capsule())
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(drag.worklog.formattedDuration)
+                    .font(metrics.font(10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+            }
+
+            if cardHeight >= metrics.pt(40) {
+                Text(drag.worklog.displayTitle)
+                    .font(metrics.font(11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, metrics.pt(6))
+        .padding(.vertical, metrics.pt(4))
+        .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
+        .background(
+            Color(nsColor: .controlBackgroundColor).opacity(0.95),
+            in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 8, x: 0, y: 3)
+        .offset(x: x, y: y + 1)
+    }
+
     private func resizeWorklog(_ worklog: TempoWorklog, startTimeSeconds: Int, durationSeconds: Int) {
         Task {
             do {
@@ -639,6 +771,23 @@ struct TempoWeekView: View {
                     date: nil,
                     startTimeSeconds: startTimeSeconds,
                     timeSpentSeconds: durationSeconds,
+                    description: worklog.description
+                )
+                actionErrorMessage = nil
+            } catch {
+                actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func moveWorklog(_ worklog: TempoWorklog, toDate: Date, startTimeSeconds: Int) {
+        Task {
+            do {
+                try await viewModel.updateWorklog(
+                    worklog,
+                    date: toDate,
+                    startTimeSeconds: startTimeSeconds,
+                    timeSpentSeconds: worklog.timeSpentSeconds,
                     description: worklog.description
                 )
                 actionErrorMessage = nil
@@ -676,11 +825,14 @@ struct TempoWeekView: View {
 private struct TempoDayGridColumn: View {
     let day: TempoDayColumn
     let isToday: Bool
+    let isMoveDropTarget: Bool
+    let movingWorklogID: Int?
     let showSuggestions: Bool
     let canLogTime: Bool
     let hourHeight: CGFloat
     let totalHeight: CGFloat
     let baseURL: URL
+    let weekGridCoordinateSpace: String
     @Binding var selectedEntryID: String?
     let onOpenTicket: (TempoIssueSummary) -> Void
     let onSelectTimeRange: (Int, Int) -> Void
@@ -688,6 +840,8 @@ private struct TempoDayGridColumn: View {
     let onDeleteWorklog: (TempoWorklog) -> Void
     let onEditWorklog: (TempoWorklog) -> Void
     let onResizeWorklog: (TempoWorklog, Int, Int) -> Void
+    let onMoveDragChanged: (TempoWorklog, CGPoint, CGPoint) -> Void
+    let onMoveDragEnded: () -> Void
     let isFavoriteIssue: (String) -> Bool
     let onToggleFavoriteIssue: (TempoIssueSummary) -> Void
 
@@ -728,7 +882,9 @@ private struct TempoDayGridColumn: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 // Column surface background
-                if isToday {
+                if isMoveDropTarget {
+                    Color.accentColor.opacity(0.07)
+                } else if isToday {
                     Color.accentColor.opacity(0.03)
                 } else if day.isNonWorkingDay {
                     Color.primary.opacity(0.025)
@@ -821,7 +977,7 @@ private struct TempoDayGridColumn: View {
                 }
 
                 // Subtle Tempo-style "HH:mm +" hover indicator on empty grid space
-                if canLogTime, dragRangeSeconds == nil, activeResize == nil, let hovered = hoveredQuarterSeconds {
+                if canLogTime, dragRangeSeconds == nil, activeResize == nil, movingWorklogID == nil, let hovered = hoveredQuarterSeconds {
                     hoverTimeIndicator(seconds: hovered, width: geo.size.width)
                 }
 
@@ -876,7 +1032,9 @@ private struct TempoDayGridColumn: View {
                                 cardHeight: cardHeight,
                                 baseURL: baseURL,
                                 canEdit: canLogTime,
+                                isBeingMoved: movingWorklogID == worklog.id,
                                 columnCoordinateSpaceName: columnCoordinateSpaceName,
+                                weekGridCoordinateSpaceName: weekGridCoordinateSpace,
                                 liveResizeDurationSeconds: liveResize.map { max(900, $0.end - $0.start) },
                                 liveResizeRangeText: liveResize.map {
                                     "\(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.start)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: $0.end))"
@@ -891,6 +1049,12 @@ private struct TempoDayGridColumn: View {
                                 },
                                 onEdit: { onEditWorklog(worklog) },
                                 onDelete: { onDeleteWorklog(worklog) },
+                                onMoveDragChanged: { startLoc, currLoc in
+                                    onMoveDragChanged(worklog, startLoc, currLoc)
+                                },
+                                onMoveDragEnded: {
+                                    onMoveDragEnded()
+                                },
                                 onResizeChanged: { edge, pointerY in
                                     let clampedStart: Int
                                     let clampedEnd: Int
@@ -1047,7 +1211,9 @@ private struct TempoWorklogCardView: View {
     let cardHeight: CGFloat
     let baseURL: URL
     let canEdit: Bool
+    let isBeingMoved: Bool
     let columnCoordinateSpaceName: String
+    let weekGridCoordinateSpaceName: String
     let liveResizeDurationSeconds: Int?
     let liveResizeRangeText: String?
     let isFavorite: Bool
@@ -1056,6 +1222,8 @@ private struct TempoWorklogCardView: View {
     let onToggleFavorite: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
+    let onMoveDragChanged: (CGPoint, CGPoint) -> Void
+    let onMoveDragEnded: () -> Void
     let onResizeChanged: (WorklogResizeEdge, CGFloat) -> Void
     let onResizeEnded: () -> Void
 
@@ -1117,52 +1285,66 @@ private struct TempoWorklogCardView: View {
     }
 
     var body: some View {
-        Button {
-            isPopoverPresented = true
-        } label: {
-            HStack(spacing: 0) {
-                // Crisp left accent stripe (matching Tempo's worklog cards)
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(accentColor)
-                    .frame(width: 3)
-                    .padding(.vertical, metrics.pt(3))
-                    .padding(.leading, metrics.pt(3))
+        HStack(spacing: 0) {
+            // Crisp left accent stripe (matching Tempo's worklog cards)
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(accentColor)
+                .frame(width: 3)
+                .padding(.vertical, metrics.pt(3))
+                .padding(.leading, metrics.pt(3))
 
-                if isCompact {
-                    compactContent
-                } else {
-                    standardContent
-                }
+            if isCompact {
+                compactContent
+            } else {
+                standardContent
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                isHovered
-                    ? Color(nsColor: .controlBackgroundColor).opacity(0.98)
-                    : Color(nsColor: .controlBackgroundColor).opacity(0.86),
-                in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
-                    .strokeBorder(
-                        isResizing
-                            ? Color.accentColor
-                            : (isHovered || isPopoverPresented
-                                ? accentColor.opacity(0.65)
-                                : Color(nsColor: .separatorColor).opacity(0.55)),
-                        lineWidth: isResizing ? 1.5 : (isHovered || isPopoverPresented ? 1.25 : 0.75)
-                    )
-            )
-            .shadow(color: .black.opacity(isResizing ? 0.28 : 0.14), radius: isResizing ? 6 : 2, x: 0, y: 1)
-            .contentShape(RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous))
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            isHovered
+                ? Color(nsColor: .controlBackgroundColor).opacity(0.98)
+                : Color(nsColor: .controlBackgroundColor).opacity(0.86),
+            in: RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous)
+                .strokeBorder(
+                    isResizing
+                        ? Color.accentColor
+                        : (isHovered || isPopoverPresented
+                            ? accentColor.opacity(0.65)
+                            : Color(nsColor: .separatorColor).opacity(0.55)),
+                    style: isBeingMoved
+                        ? StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        : StrokeStyle(lineWidth: isResizing ? 1.5 : (isHovered || isPopoverPresented ? 1.25 : 0.75))
+                )
+        )
+        .shadow(color: .black.opacity(isResizing ? 0.28 : 0.14), radius: isResizing ? 6 : 2, x: 0, y: 1)
+        .opacity(isBeingMoved ? 0.30 : 1.0)
+        .contentShape(RoundedRectangle(cornerRadius: metrics.pt(5), style: .continuous))
+        .onTapGesture {
+            if !isBeingMoved {
+                isPopoverPresented = true
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .named(weekGridCoordinateSpaceName))
+                .onChanged { value in
+                    guard canEdit else { return }
+                    onMoveDragChanged(value.startLocation, value.location)
+                }
+                .onEnded { _ in
+                    guard canEdit else { return }
+                    onMoveDragEnded()
+                }
+        )
         .overlay(alignment: .top) {
-            if canEdit && cardHeight >= metrics.pt(36) {
+            if canEdit && !isBeingMoved && cardHeight >= metrics.pt(36) {
                 resizeHandle(edge: .top)
             }
         }
         .overlay(alignment: .bottom) {
-            if canEdit {
+            if canEdit && !isBeingMoved {
                 resizeHandle(edge: .bottom)
             }
         }
