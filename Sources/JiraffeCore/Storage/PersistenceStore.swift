@@ -64,7 +64,7 @@ private final class PersistenceWriteCoordinator: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.evaporei.jiraffe.persistence", qos: .utility)
     private let lock = NSLock()
-    private var pending: [URL: PendingOperation] = [:]
+    private var pending: [String: PendingOperation] = [:]
     private var inFlightCount = 0
     private var ensuredDirectories: Set<String> = []
     private let encoder: JSONEncoder = {
@@ -74,43 +74,45 @@ private final class PersistenceWriteCoordinator: @unchecked Sendable {
     }()
 
     func enqueueWrite<T: Encodable & Sendable>(_ value: T, to fileURL: URL, directory: URL) {
-        let key = fileURL.standardizedFileURL
         let encode: @Sendable () -> Data? = { [weak self] in
             guard let self else { return nil }
             return try? self.encoder.encode(value)
         }
-        enqueue(.write(directory: directory.standardizedFileURL, encode: encode), for: key)
+        enqueue(.write(directory: directory, encode: encode), for: fileURL)
+    }
+
+    func enqueueWork(_ work: @escaping @Sendable () -> Void) {
+        queue.async(execute: work)
     }
 
     func enqueueDelete(at fileURL: URL) {
-        enqueue(.delete, for: fileURL.standardizedFileURL)
+        enqueue(.delete, for: fileURL)
     }
 
     func writeSynchronously<T: Encodable>(_ value: T, to fileURL: URL, directory: URL) {
-        let key = fileURL.standardizedFileURL
-        let dir = directory.standardizedFileURL
+        let key = fileURL.path
         queue.sync {
             lock.withLock {
                 _ = pending.removeValue(forKey: key)
             }
             if let data = try? encoder.encode(value) {
-                performWrite(data: data, to: key, directory: dir)
+                performWrite(data: data, to: fileURL, directory: directory)
             }
         }
     }
 
     func deleteSynchronously(at fileURL: URL) {
-        let key = fileURL.standardizedFileURL
+        let key = fileURL.path
         queue.sync {
             lock.withLock {
                 _ = pending.removeValue(forKey: key)
             }
-            try? FileManager.default.removeItem(at: key)
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 
     func waitIfPending(for fileURL: URL) {
-        let key = fileURL.standardizedFileURL
+        let key = fileURL.path
         let needsFlush: Bool = lock.withLock {
             pending[key] != nil || inFlightCount > 0
         }
@@ -120,10 +122,10 @@ private final class PersistenceWriteCoordinator: @unchecked Sendable {
     }
 
     func waitIfPending(inDirectory directoryURL: URL) {
-        let prefix = directoryURL.standardizedFileURL.path
+        let prefix = directoryURL.path
         let needsFlush: Bool = lock.withLock {
             if inFlightCount > 0 { return true }
-            return pending.keys.contains { $0.path.hasPrefix(prefix) }
+            return pending.keys.contains { $0.hasPrefix(prefix) }
         }
         if needsFlush {
             queue.sync {}
@@ -135,22 +137,23 @@ private final class PersistenceWriteCoordinator: @unchecked Sendable {
     }
 
     private func enqueue(_ op: PendingOperation, for fileURL: URL) {
+        let key = fileURL.path
         let shouldSchedule: Bool = lock.withLock {
-            let alreadyQueued = pending[fileURL] != nil
-            pending[fileURL] = op
+            let alreadyQueued = pending[key] != nil
+            pending[key] = op
             return !alreadyQueued
         }
         guard shouldSchedule else { return }
 
         queue.async { [weak self] in
-            self?.drain(fileURL: fileURL)
+            self?.drain(fileURL: fileURL, key: key)
         }
     }
 
-    private func drain(fileURL: URL) {
+    private func drain(fileURL: URL, key: String) {
         while true {
             let nextOp: PendingOperation? = lock.withLock {
-                guard let op = pending.removeValue(forKey: fileURL) else {
+                guard let op = pending.removeValue(forKey: key) else {
                     return nil
                 }
                 inFlightCount += 1
@@ -331,21 +334,29 @@ public struct PersistenceStore: Sendable {
     public func saveTicketCache(_ cache: [String: PersistedTicketCacheEntry]) {
         guard isEnabled, let baseDir = baseDirectoryURL, let ticketsDir = ticketsDirectoryURL else { return }
 
-        // Remove legacy monolithic file once migrated to per-ticket files
+        let expectedFilenames = Set(cache.keys.map { Self.safeTicketFilename(for: $0) })
         let legacyURL = baseDir.appendingPathComponent("tickets-cache.json")
-        if FileManager.default.fileExists(atPath: legacyURL.path) {
-            delete(at: legacyURL)
+
+        let cleanupWork: @Sendable () -> Void = {
+            if FileManager.default.fileExists(atPath: legacyURL.path) {
+                try? FileManager.default.removeItem(at: legacyURL)
+            }
+            if let existing = try? FileManager.default.contentsOfDirectory(
+                at: ticketsDir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) {
+                for url in existing where url.pathExtension == "json" && !expectedFilenames.contains(url.lastPathComponent) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
         }
 
-        let expectedFilenames = Set(cache.keys.map { Self.safeTicketFilename(for: $0) })
-        if let existing = try? FileManager.default.contentsOfDirectory(
-            at: ticketsDir,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) {
-            for url in existing where url.pathExtension == "json" && !expectedFilenames.contains(url.lastPathComponent) {
-                delete(at: url)
-            }
+        if synchronousWrites {
+            PersistenceWriteCoordinator.shared.flush()
+            cleanupWork()
+        } else {
+            PersistenceWriteCoordinator.shared.enqueueWork(cleanupWork)
         }
 
         for entry in cache.values {

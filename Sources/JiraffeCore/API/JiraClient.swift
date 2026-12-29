@@ -2227,21 +2227,6 @@ public enum JiraDateParser {
     }()
 
     public static func parse(_ string: String) -> Date? {
-        // Fast path for Jira REST v3 compact offsets like `2026-11-13T08:09:41.374-0600`.
-        let utf8 = string.utf8
-        if utf8.count >= 24 {
-            let idxMinus5 = utf8.index(utf8.endIndex, offsetBy: -5)
-            let sign = utf8[idxMinus5]
-            if sign == 43 || sign == 45 { // '+' or '-'
-                if let date = compactLock.withLock({
-                    compactFractionalFormatter.date(from: string)
-                        ?? compactStandardFormatter.date(from: string)
-                }) {
-                    return date
-                }
-            }
-        }
-
         if let date = try? fractionalISOStyle.parse(string) {
             return date
         }
