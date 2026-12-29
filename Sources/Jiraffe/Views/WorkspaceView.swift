@@ -25,12 +25,9 @@ struct WorkspaceView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 320)
-        } detail: {
-            detailContent
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 320)
                 .toolbar {
-                    ToolbarItemGroup(placement: .navigation) {
+                    ToolbarItemGroup {
                         Button {
                             tabStore.goBack()
                         } label: {
@@ -52,6 +49,16 @@ struct WorkspaceView: View {
                         )
                     }
                 }
+                .background(
+                    SidebarToolbarOrderAnchor(
+                        selectedTabID: tabStore.selectedTabID,
+                        columnVisibility: columnVisibility
+                    )
+                    .frame(width: 0, height: 0)
+                )
+        } detail: {
+            detailContent
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay {
             Group {
@@ -742,5 +749,117 @@ private final class WarmTicketTabContainerNSView: NSView {
         if activeKey == key {
             activeKey = nil
         }
+    }
+}
+
+/// Ensures macOS places the sidebar's Back/Forward buttons right after the system
+/// "Hide Sidebar" toggle button on the left titlebar (`[sidebar] [< >]`), even when
+/// SwiftUI rebuilds toolbar items across tab switches.
+private struct SidebarToolbarOrderAnchor: NSViewRepresentable {
+    let selectedTabID: SidebarTab.ID?
+    let columnVisibility: NavigationSplitViewVisibility
+
+    func makeNSView(context: Context) -> SidebarToolbarOrderNSView {
+        SidebarToolbarOrderNSView()
+    }
+
+    func updateNSView(_ nsView: SidebarToolbarOrderNSView, context: Context) {
+        nsView.scheduleReorder()
+    }
+
+    static func dismantleNSView(_ nsView: SidebarToolbarOrderNSView, coordinator: ()) {
+        nsView.detachObservers()
+    }
+}
+
+@MainActor
+private final class SidebarToolbarOrderNSView: NSView {
+    private weak var observedToolbar: NSToolbar?
+    private var toolbarObservers: [NSObjectProtocol] = []
+    private var isReordering = false
+    private var reorderScheduled = false
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            detachObservers()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        attachToolbarObserversIfNeeded()
+        scheduleReorder()
+    }
+
+    func detachObservers() {
+        let center = NotificationCenter.default
+        for token in toolbarObservers {
+            center.removeObserver(token)
+        }
+        toolbarObservers.removeAll()
+        observedToolbar = nil
+    }
+
+    func scheduleReorder() {
+        attachToolbarObserversIfNeeded()
+        guard !isReordering, !reorderScheduled else { return }
+        reorderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reorderScheduled = false
+            self.reorderIfNeeded()
+        }
+    }
+
+    private func attachToolbarObserversIfNeeded() {
+        guard let toolbar = window?.toolbar else { return }
+        guard observedToolbar !== toolbar else { return }
+        let center = NotificationCenter.default
+        for token in toolbarObservers {
+            center.removeObserver(token)
+        }
+        toolbarObservers.removeAll()
+        observedToolbar = toolbar
+
+        let handler: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleReorder()
+            }
+        }
+        toolbarObservers.append(
+            center.addObserver(
+                forName: NSToolbar.willAddItemNotification,
+                object: toolbar,
+                queue: .main,
+                using: handler
+            )
+        )
+        toolbarObservers.append(
+            center.addObserver(
+                forName: NSToolbar.didRemoveItemNotification,
+                object: toolbar,
+                queue: .main,
+                using: handler
+            )
+        )
+    }
+
+    private func reorderIfNeeded() {
+        guard !isReordering, let toolbar = window?.toolbar else { return }
+        guard let toggleIdx = toolbar.items.firstIndex(where: {
+            $0.itemIdentifier.rawValue.contains("toggleSidebar")
+        }),
+            let backIdx = toolbar.items.firstIndex(where: { $0.label == "Back" }),
+            toggleIdx > backIdx
+        else {
+            return
+        }
+
+        isReordering = true
+        let toggleID = toolbar.items[toggleIdx].itemIdentifier
+        toolbar.removeItem(at: toggleIdx)
+        toolbar.insertItem(withItemIdentifier: toggleID, at: backIdx)
+        isReordering = false
     }
 }
