@@ -25,9 +25,37 @@ struct TransitionScreenSheet: View {
     @State private var isLoadingPrefill = true
     @State private var isSubmitting = false
     @State private var errorMessage: String?
+    @State private var measuredContentHeight: CGFloat?
+
+    private static let maxScrollAreaHeight: CGFloat = 560
+    private static let minScrollAreaHeight: CGFloat = 220
 
     private var transition: JiraTransition {
         prompt.transition
+    }
+
+    private var estimatedContentHeight: CGFloat {
+        let fieldsHeight: CGFloat = transition.fields.reduce(0) { partial, field in
+            let rowHeight: CGFloat
+            switch field.editKind {
+            case .richText:
+                rowHeight = 120
+            case .cascadingOption:
+                rowHeight = 96
+            case .multiOption:
+                rowHeight = 76
+            case .singleOption, .sprint, .date, .user, .number, .text, .readOnly:
+                rowHeight = 60
+            }
+            return partial + rowHeight + 14
+        }
+        // Comment editor (header + 62..100pt editor) + vertical breathing room
+        return fieldsHeight + 116
+    }
+
+    private var scrollAreaHeight: CGFloat {
+        let raw = measuredContentHeight ?? estimatedContentHeight
+        return min(Self.maxScrollAreaHeight, max(Self.minScrollAreaHeight, ceil(raw)))
     }
 
     private var missingRequiredFields: [JiraTransitionField] {
@@ -73,7 +101,8 @@ struct TransitionScreenSheet: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                .frame(maxWidth: .infinity)
+                .frame(height: scrollAreaHeight, alignment: .center)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -86,14 +115,29 @@ struct TransitionScreenSheet: View {
                             PlaceholderTextEditor(
                                 text: $commentText,
                                 placeholder: "Add a transition comment…",
-                                minHeight: 62,
-                                maxHeight: 100
+                                minHeight: 72,
+                                maxHeight: 120
                             )
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear
+                                .preference(
+                                    key: TransitionContentHeightPreferenceKey.self,
+                                    value: proxy.size.height
+                                )
+                        }
+                    )
                 }
-                .frame(maxHeight: 420)
+                .frame(height: scrollAreaHeight)
+                .onPreferenceChange(TransitionContentHeightPreferenceKey.self) { height in
+                    guard height > 0 else { return }
+                    if abs((measuredContentHeight ?? 0) - height) > 1 {
+                        measuredContentHeight = height
+                    }
+                }
             }
 
             if let errorMessage {
@@ -149,7 +193,8 @@ struct TransitionScreenSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 480)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
         .task {
             await loadInitialValues()
         }
@@ -662,5 +707,13 @@ private struct TransitionNumberControl: View {
                     onChange(num)
                 }
             }
+    }
+}
+
+private struct TransitionContentHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
