@@ -1,0 +1,24 @@
+[package]
+name = "jiraffe-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jiraffe-gtk"
+path = "src/main.rs"
+
+[dependencies]
+jiraffe-core = { path = "../jiraffe-core" }
+gtk4 = { version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+pangocairo = "0.22"
+
+chrono.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true

@@ -1,0 +1,420 @@
+/* Jiraffe GTK4 + libadwaita Theme Styles */
+
+.sidebar-section-header {
+    font-size: 0.8em;
+    font-weight: 700;
+    opacity: 0.68;
+    padding: 10px 10px 4px 10px;
+}
+
+.sidebar-row {
+    border-radius: 8px;
+    padding: 5px 8px;
+    margin: 1px 6px;
+}
+
+.sidebar-row:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.sidebar-row-selected {
+    background-color: alpha(@accent_bg_color, 0.18);
+}
+
+.sidebar-row-drop-target {
+    box-shadow: inset 0 2px 0 0 @accent_bg_color;
+}
+
+.sidebar-badge {
+    font-size: 0.78em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.72;
+}
+
+.mono-key {
+    font-family: monospace;
+    font-weight: 600;
+    font-size: 0.9em;
+}
+
+.dim-subtitle {
+    font-size: 0.82em;
+    opacity: 0.7;
+}
+
+/* Filter Bar */
+.filter-bar {
+    background-color: alpha(@card_bg_color, 0.65);
+    border-bottom: 1px solid @borders;
+    padding: 6px 14px;
+}
+
+.assignee-chip {
+    border-radius: 999px;
+    padding: 2px;
+    min-width: 28px;
+    min-height: 28px;
+    border: 2px solid transparent;
+}
+
+.assignee-chip-selected {
+    border-color: @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.15);
+}
+
+.assignee-chip-dimmed {
+    opacity: 0.45;
+}
+
+.status-pill {
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 0.82em;
+    font-weight: 600;
+    border: 1px solid alpha(@window_fg_color, 0.16);
+    background-color: alpha(@window_fg_color, 0.05);
+}
+
+.status-pill-selected {
+    border-color: @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.22);
+    color: @accent_color;
+}
+
+.status-pill-excluded {
+    border-color: alpha(#e01b24, 0.55);
+    background-color: alpha(#e01b24, 0.14);
+    color: #e01b24;
+    text-decoration: line-through;
+}
+
+.status-pill-dimmed {
+    opacity: 0.48;
+}
+
+/* Sprint & Backlog Cards */
+.sprint-card {
+    background-color: @card_bg_color;
+    border-radius: 10px;
+    border: 1px solid alpha(@window_fg_color, 0.14);
+}
+
+.sprint-card-active {
+    border-color: alpha(@accent_bg_color, 0.55);
+}
+
+.sprint-card-drop-target {
+    border: 2px solid @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.08);
+}
+
+.sprint-header-btn {
+    padding: 10px 14px;
+}
+
+.sprint-col-header {
+    padding: 5px 14px;
+    font-size: 0.8em;
+    font-weight: 600;
+    opacity: 0.68;
+    background-color: alpha(@window_fg_color, 0.035);
+    border-top: 1px solid alpha(@window_fg_color, 0.08);
+    border-bottom: 1px solid alpha(@window_fg_color, 0.08);
+}
+
+.badge-active {
+    font-size: 0.72em;
+    font-weight: 800;
+    color: #26a269;
+    background-color: alpha(#26a269, 0.16);
+    border-radius: 999px;
+    padding: 2px 7px;
+}
+
+.badge-shared {
+    font-size: 0.72em;
+    font-weight: 700;
+    opacity: 0.8;
+    background-color: alpha(@window_fg_color, 0.10);
+    border-radius: 999px;
+    padding: 2px 7px;
+}
+
+/* Story Point Bucket Pills */
+.point-pill {
+    font-size: 0.78em;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    border-radius: 999px;
+    padding: 2px 8px;
+    min-width: 24px;
+}
+
+.point-pill-todo {
+    background-color: alpha(@window_fg_color, 0.12);
+    color: @window_fg_color;
+}
+
+.point-pill-progress {
+    background-color: alpha(#3584e4, 0.18);
+    color: #3584e4;
+}
+
+.point-pill-done {
+    background-color: alpha(#26a269, 0.18);
+    color: #26a269;
+}
+
+/* Status Badges */
+.status-badge {
+    font-size: 0.76em;
+    font-weight: 700;
+    border-radius: 5px;
+    padding: 2px 7px;
+}
+
+.status-badge-todo {
+    background-color: alpha(@window_fg_color, 0.12);
+    color: @window_fg_color;
+}
+
+.status-badge-progress {
+    background-color: alpha(#3584e4, 0.18);
+    color: #3584e4;
+}
+
+.status-badge-done {
+    background-color: alpha(#26a269, 0.18);
+    color: #26a269;
+}
+
+.status-badge-blocked {
+    background-color: alpha(#e01b24, 0.18);
+    color: #e01b24;
+}
+
+/* Ticket Rows */
+.ticket-row {
+    padding: 6px 14px;
+    border-top: 1px solid alpha(@window_fg_color, 0.06);
+}
+
+.ticket-row:hover {
+    background-color: alpha(@window_fg_color, 0.04);
+}
+
+.ticket-row-selected {
+    background-color: alpha(@accent_bg_color, 0.12);
+    box-shadow: inset 3px 0 0 0 @accent_bg_color;
+}
+
+.ticket-summary-done {
+    opacity: 0.65;
+}
+
+.ticket-key-btn {
+    padding: 2px 4px;
+}
+
+.ticket-key-btn:hover label {
+    color: @accent_color;
+    text-decoration: underline;
+}
+
+/* Avatars & Issue Type Badges */
+.avatar-circle {
+    border-radius: 999px;
+    font-weight: 700;
+    color: white;
+}
+
+.avatar-unassigned {
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.14);
+    color: @window_fg_color;
+    font-weight: 700;
+}
+
+.issue-type-bug { color: #e01b24; }
+.issue-type-story { color: #26a269; }
+.issue-type-task { color: #3584e4; }
+.issue-type-epic { color: #9141ac; }
+.issue-type-spike { color: #e66100; }
+
+.priority-critical { color: #e01b24; font-weight: 800; }
+.priority-high { color: #e66100; font-weight: 700; }
+.priority-medium { color: #e5a50a; font-weight: 700; }
+.priority-low { color: #3584e4; font-weight: 600; }
+.priority-none { opacity: 0.55; }
+
+/* Ticket Detail & Inspector (Stage 2) */
+.detail-card {
+    background-color: @card_bg_color;
+    border-radius: 10px;
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    padding: 12px 14px;
+}
+
+.detail-card-title {
+    font-size: 0.85em;
+    font-weight: 700;
+    opacity: 0.78;
+}
+
+.adf-textview {
+    background-color: transparent;
+}
+
+.adf-textview text {
+    background-color: transparent;
+}
+
+.adf-code-box {
+    background-color: alpha(@window_fg_color, 0.06);
+    border-radius: 6px;
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    padding: 8px 10px;
+    font-family: monospace;
+}
+
+.adf-panel-info {
+    background-color: alpha(#3584e4, 0.10);
+    border-left: 3px solid #3584e4;
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+
+.adf-panel-warning {
+    background-color: alpha(#e66100, 0.12);
+    border-left: 3px solid #e66100;
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+
+.adf-panel-error {
+    background-color: alpha(#e01b24, 0.12);
+    border-left: 3px solid #e01b24;
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+
+.adf-panel-success {
+    background-color: alpha(#26a269, 0.12);
+    border-left: 3px solid #26a269;
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+
+.comment-card {
+    background-color: alpha(@window_fg_color, 0.03);
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+.comment-card-highlighted {
+    border: 2px solid @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.12);
+}
+
+.comment-reply-connector {
+    border-left: 2px solid alpha(@window_fg_color, 0.18);
+    padding-left: 12px;
+}
+
+.find-bar-overlay {
+    background-color: @popover_bg_color;
+    border: 1px solid alpha(@window_fg_color, 0.22);
+    border-radius: 10px;
+    padding: 6px 10px;
+    box-shadow: 0 4px 14px alpha(black, 0.25);
+}
+
+.find-match-card {
+    background-color: alpha(#f6d32d, 0.22);
+    border-radius: 6px;
+}
+
+.inspector-field-row {
+    padding: 6px 4px;
+    border-radius: 6px;
+}
+
+.inspector-field-row:hover {
+    background-color: alpha(@window_fg_color, 0.04);
+}
+
+.inspector-field-drop {
+    box-shadow: inset 0 2px 0 0 @accent_bg_color;
+}
+
+.tag-chip {
+    background-color: alpha(@accent_bg_color, 0.16);
+    color: @accent_color;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 0.8em;
+    font-weight: 600;
+}
+
+/* Tempo Week View & Calendar Grid (Stage 3) */
+.tempo-header-bar {
+    background-color: alpha(@card_bg_color, 0.72);
+    border-bottom: 1px solid @borders;
+    padding: 8px 14px;
+}
+
+.tempo-day-strip {
+    background-color: alpha(@card_bg_color, 0.45);
+    border-bottom: 1px solid @borders;
+}
+
+.tempo-day-today-pill {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-radius: 999px;
+    padding: 1px 6px;
+    font-weight: 700;
+}
+
+.tempo-worklog-card {
+    background-color: alpha(@card_bg_color, 0.96);
+    border: 1px solid alpha(@accent_bg_color, 0.55);
+    border-left: 3px solid @accent_bg_color;
+    border-radius: 6px;
+    padding: 3px 6px;
+}
+
+.tempo-worklog-card:hover {
+    border-color: @accent_bg_color;
+    background-color: @card_bg_color;
+}
+
+.tempo-worklog-ghost {
+    background-color: alpha(@accent_bg_color, 0.22);
+    border: 2px solid @accent_bg_color;
+    border-radius: 6px;
+    padding: 3px 6px;
+}
+
+.tempo-suggestion-jira {
+    background-color: alpha(#3584e4, 0.10);
+    border: 1px dashed alpha(#3584e4, 0.65);
+    border-radius: 6px;
+    padding: 3px 6px;
+}
+
+.tempo-suggestion-calendar {
+    background-color: alpha(#e01b24, 0.10);
+    border: 1px dashed alpha(#e01b24, 0.65);
+    border-radius: 6px;
+    padding: 3px 6px;
+}
+
+.tempo-drag-create {
+    background-color: alpha(@accent_bg_color, 0.18);
+    border: 1.5px solid @accent_bg_color;
+    border-radius: 5px;
+    padding: 3px 6px;
+}
