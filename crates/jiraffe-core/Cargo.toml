@@ -1,0 +1,30 @@
+[package]
+name = "jiraffe-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+futures.workspace = true
+keyring.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+unicode-normalization.workspace = true
+uniffi = { workspace = true, optional = true }
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

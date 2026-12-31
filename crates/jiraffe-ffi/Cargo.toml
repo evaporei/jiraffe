@@ -1,0 +1,19 @@
+[package]
+name = "jiraffe-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "jiraffe_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+jiraffe-core = { path = "../jiraffe-core", features = ["uniffi"] }
+chrono.workspace = true
+tokio.workspace = true
+uniffi = { workspace = true, features = ["tokio", "cli"] }

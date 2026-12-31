@@ -1,6 +1,7 @@
 .build/
 .swiftpm/
 build/
+target/
 *.app
 .DS_Store
 .env
