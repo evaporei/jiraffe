@@ -945,7 +945,7 @@ struct TempoTests {
         #expect(vm.displayDays[2].loggedSeconds == 3600)
     }
 
-    @Test("TempoViewModel.updateWorklog can change the worklog's Jira ticket (resolving numeric issueId if needed)")
+    @Test("TempoViewModel.updateWorklog recreates + deletes worklog when changing Jira ticket (since Tempo PUT ignores issueId)")
     @MainActor
     func updateWorklogChangesIssueAndResolvesID() async throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -971,6 +971,11 @@ struct TempoTests {
 
         let calendar = TempoWeekMath.isoCalendar
         let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12)))
+
+        final class MutationTracker: @unchecked Sendable {
+            var ops: [String] = []
+        }
+        let tracker = MutationTracker()
 
         let transport = MockTempoTransport { request in
             let url = try #require(request.url)
@@ -1053,7 +1058,8 @@ struct TempoTests {
                     200
                 )
             }
-            if url.path == "/4/worklogs/811", request.httpMethod == "PUT" {
+            if url.path == "/4/worklogs", request.httpMethod == "POST" {
+                tracker.ops.append("POST /4/worklogs")
                 let body = try #require(request.httpBody)
                 let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 #expect(payload["issueId"] as? Int == 2002)
@@ -1061,7 +1067,7 @@ struct TempoTests {
                 return (
                     """
                     {
-                      "tempoWorklogId": 811,
+                      "tempoWorklogId": 899,
                       "issue": { "id": 2002 },
                       "timeSpentSeconds": 5400,
                       "billableSeconds": 5400,
@@ -1072,6 +1078,14 @@ struct TempoTests {
                     """,
                     200
                 )
+            }
+            if url.path == "/4/worklogs/811", request.httpMethod == "DELETE" {
+                tracker.ops.append("DELETE /4/worklogs/811")
+                return ("", 204)
+            }
+            if url.path == "/4/worklogs/811", request.httpMethod == "PUT" {
+                Issue.record("Should not call PUT /4/worklogs/811 when changing issueId")
+                return ("{}", 500)
             }
             return ("{}", 404)
         }
@@ -1085,6 +1099,7 @@ struct TempoTests {
         await vm.refresh()
 
         let original = try #require(vm.displayDays[0].worklogs.first)
+        #expect(original.id == 811)
         #expect(original.issueId == 1001)
         #expect(original.displayKey == "DEMO-101")
 
@@ -1104,10 +1119,14 @@ struct TempoTests {
             description: "Moved to bug"
         )
 
+        #expect(tracker.ops == ["POST /4/worklogs", "DELETE /4/worklogs/811"])
+        #expect(updated.id == 899)
         #expect(updated.issueId == 2002)
         #expect(updated.displayKey == "DEMO-202")
         #expect(updated.issue?.summary == "New target ticket")
+        #expect(vm.displayDays[0].worklogs.count == 1)
         let cached = try #require(vm.displayDays[0].worklogs.first)
+        #expect(cached.id == 899)
         #expect(cached.issueId == 2002)
         #expect(cached.displayKey == "DEMO-202")
         #expect(cached.timeSpentSeconds == 5400)

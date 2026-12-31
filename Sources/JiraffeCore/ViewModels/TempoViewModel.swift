@@ -615,16 +615,48 @@ public final class TempoViewModel {
                 targetIssueId = existing.issueId
             }
 
+            if targetIssueId != existing.issueId {
+                // Tempo REST API v4 PUT /4/worklogs/{id} ignores issueId changes because a Jira
+                // worklog is bound to its parent issue. Create on the target issue first so time
+                // is never lost on error, then delete the old worklog.
+                let rawCreated = try await tempoClient.createWorklog(
+                    authorAccountId: accountId,
+                    issueId: targetIssueId,
+                    startDate: newDateKey,
+                    startTimeSeconds: clampedStart,
+                    timeSpentSeconds: clampedDuration,
+                    description: normalizedDesc
+                )
+                do {
+                    try await tempoClient.deleteWorklog(id: existing.id)
+                } catch {
+                    try? await tempoClient.deleteWorklog(id: rawCreated.id)
+                    throw error
+                }
+
+                let resolvedIssue = (targetIssue?.id == rawCreated.issueId ? targetIssue : nil)
+                    ?? cachedIssuesByID[rawCreated.issueId]
+                let enriched = rawCreated.withIssue(resolvedIssue)
+                removeWorklogFromCache(id: existing.id, startDate: existing.startDate)
+                if newDateKey != existing.startDate {
+                    removeWorklogFromCache(id: existing.id, startDate: newDateKey)
+                }
+                insertWorklogIntoCache(enriched)
+                return enriched
+            }
+
             let rawUpdated = try await tempoClient.updateWorklog(
                 id: existing.id,
                 authorAccountId: accountId,
-                issueId: targetIssueId,
+                issueId: existing.issueId,
                 startDate: newDateKey,
                 startTimeSeconds: clampedStart,
                 timeSpentSeconds: clampedDuration,
                 description: normalizedDesc
             )
-            let resolvedIssue = targetIssue ?? cachedIssuesByID[rawUpdated.issueId]
+            let resolvedIssue = (targetIssue?.id == rawUpdated.issueId ? targetIssue : nil)
+                ?? cachedIssuesByID[rawUpdated.issueId]
+                ?? existing.issue
             let enriched = rawUpdated.withIssue(resolvedIssue)
             if enriched.startDate != existing.startDate {
                 removeWorklogFromCache(id: existing.id, startDate: existing.startDate)
