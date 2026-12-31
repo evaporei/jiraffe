@@ -364,7 +364,7 @@ struct TicketInspectorColumnView: View {
         dynamicFieldsByID: [String: DynamicIssueField]
     ) -> some View {
         let boardAssignees = boardViewModel.availableAssignees.map(\.assignee)
-        let resolvedEstimationField = estimationFieldId ?? JiraClient.fallbackEstimationFieldId
+        let resolvedEstimationField = estimationFieldId ?? JiraConfig.fallbackEstimationFieldId
 
         switch field.id {
         case InspectorBuiltinFieldID.priority:
@@ -530,7 +530,7 @@ struct TicketInspectorColumnView: View {
             )
 
         case .sprint:
-            let currentSprintID = field.selectedOptionIDs.first.flatMap(Int.init)
+            let currentSprintID = field.selectedOptionIDs.first.flatMap(Int64.init)
             SprintEditorPopover(
                 currentSprintID: currentSprintID,
                 sprints: boardViewModel.availableSprints,
@@ -739,7 +739,7 @@ private struct DevelopmentCardView: View {
                     ForEach(pullRequests) { pr in
                         PullRequestRowView(
                             pr: pr,
-                            onCopyLink: { copyTextToPasteboard(pr.url.absoluteString) },
+                            onCopyLink: { copyTextToPasteboard(pr.url) },
                             onCopyBranch: pr.sourceBranch.map { branch in
                                 { copyTextToPasteboard(branch) }
                             }
@@ -786,8 +786,8 @@ private struct PullRequestRowView: View {
 
     var body: some View {
         Button {
-            if JiraConfig.isAllowedExternalURL(pr.url) {
-                NSWorkspace.shared.open(pr.url)
+            if let prURL = pr.prURL, JiraConfig.isAllowedExternalURL(prURL) {
+                NSWorkspace.shared.open(prURL)
             }
         } label: {
             VStack(alignment: .leading, spacing: metrics.pt(6)) {
@@ -888,11 +888,11 @@ private struct PullRequestRowView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Open \(pr.id) in browser (\(pr.url.absoluteString))")
+        .help("Open \(pr.id) in browser (\(pr.url))")
         .contextMenu {
-            if JiraConfig.isAllowedExternalURL(pr.url) {
+            if let prURL = pr.prURL, JiraConfig.isAllowedExternalURL(prURL) {
                 Button("Open Pull Request in Browser") {
-                    NSWorkspace.shared.open(pr.url)
+                    NSWorkspace.shared.open(prURL)
                 }
             }
             Button("Copy PR Link", action: onCopyLink)

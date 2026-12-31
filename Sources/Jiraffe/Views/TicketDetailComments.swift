@@ -77,7 +77,7 @@ struct TicketCommentsSectionView: View {
 
                             TicketCommentRowView(
                                 comment: comment,
-                                depth: item.depth,
+                                depth: Int(item.depth),
                                 maxVisualDepth: Self.maxVisualDepth,
                                 canEdit: canEditComment(comment),
                                 isSaving: updatingCommentIDs.contains(comment.id),

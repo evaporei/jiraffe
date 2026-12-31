@@ -1,117 +1,6 @@
 import Foundation
 import Observation
 
-public enum SidebarTabKind: Sendable, Hashable, Codable {
-    case tempo
-    case board(boardId: Int)
-    case ticket(key: String)
-}
-
-public struct SidebarTab: Sendable, Identifiable, Hashable, Codable {
-    public let id: String
-    public let kind: SidebarTabKind
-    public var title: String
-    public var subtitle: String?
-    public var systemImage: String
-    public var issueTypeName: String?
-    public var isPinned: Bool
-
-    public init(
-        id: String,
-        kind: SidebarTabKind,
-        title: String,
-        subtitle: String? = nil,
-        systemImage: String,
-        issueTypeName: String? = nil,
-        isPinned: Bool = false
-    ) {
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.subtitle = subtitle
-        self.systemImage = systemImage
-        self.issueTypeName = issueTypeName
-        self.isPinned = isPinned
-    }
-
-    public static func tempoTab(
-        title: String = "My Work",
-        subtitle: String? = "Week View"
-    ) -> SidebarTab {
-        SidebarTab(
-            id: "tempo-my-work",
-            kind: .tempo,
-            title: title,
-            subtitle: subtitle,
-            systemImage: "calendar.badge.clock",
-            isPinned: true
-        )
-    }
-
-    public static func boardTab(
-        boardId: Int = JiraConfig.defaultBoardId,
-        title: String = "Scrum Board",
-        subtitle: String? = "DEMO"
-    ) -> SidebarTab {
-        return SidebarTab(
-            id: "board-\(boardId)",
-            kind: .board(boardId: boardId),
-            title: title,
-            subtitle: subtitle,
-            systemImage: "rectangle.3.group",
-            isPinned: true
-        )
-    }
-
-    public static func ticketTab(
-        key: String,
-        summary: String? = nil,
-        issueTypeName: String = "Task"
-    ) -> SidebarTab {
-        SidebarTab(
-            id: "ticket-\(key)",
-            kind: .ticket(key: key),
-            title: key,
-            subtitle: summary,
-            systemImage: Self.symbolName(forIssueType: issueTypeName),
-            issueTypeName: issueTypeName,
-            isPinned: false
-        )
-    }
-
-    public static func ticketTab(from ticket: Ticket) -> SidebarTab {
-        ticketTab(key: ticket.key, summary: ticket.summary, issueTypeName: ticket.issueTypeName)
-    }
-
-    public static func symbolName(forIssueType issueTypeName: String) -> String {
-        let lower = issueTypeName.lowercased()
-        if lower.contains("bug") || lower.contains("defect") {
-            return "ladybug.fill"
-        } else if lower.contains("story") {
-            return "bookmark.fill"
-        } else if lower.contains("spike") || lower.contains("research") {
-            return "bolt.fill"
-        } else if lower.contains("epic") {
-            return "sparkles"
-        } else if lower.contains("task") {
-            return "checkmark.square.fill"
-        }
-        return "doc.text.fill"
-    }
-}
-
-public struct CommentFocusRequest: Sendable, Equatable {
-    public let ticketKey: String
-    public let commentID: String
-    public let nonce: UUID
-
-    public init(ticketKey: String, commentID: String, nonce: UUID = UUID()) {
-        self.ticketKey = ticketKey
-        self.commentID = commentID
-        self.nonce = nonce
-    }
-}
-
 @MainActor
 @Observable
 public final class TabWorkspaceStore {
@@ -142,24 +31,24 @@ public final class TabWorkspaceStore {
         }
     }
 
-    private let persistenceStore: PersistenceStore
+    private let engine: JiraffeEngine
     private var isHydrating = true
     private var isNavigatingHistory = false
     private var isSuppressingHistory = false
 
     public init(
         initialTabs: [SidebarTab]? = nil,
-        persistenceStore: PersistenceStore = PersistenceStore()
+        engine: JiraffeEngine = JiraffeEngineProvider.shared
     ) {
-        self.persistenceStore = persistenceStore
-        self.recentTickets = persistenceStore.loadRecentTickets()
+        self.engine = engine
+        self.recentTickets = engine.loadRecentTicketsSync()
         if let initialTabs {
             self.tabs = initialTabs
             self.selectedTabID = initialTabs.first(where: {
                 if case .board = $0.kind { return true }
                 return false
             })?.id ?? initialTabs.first?.id
-        } else if let saved = persistenceStore.loadTabsState(), !saved.tabs.isEmpty {
+        } else if let saved = engine.loadTabsStateSync(), !saved.tabs.isEmpty {
             var restoredTabs = saved.tabs
             let hasTempoTab = restoredTabs.contains {
                 if case .tempo = $0.kind { return true }
@@ -180,7 +69,7 @@ public final class TabWorkspaceStore {
                 restoredTabs.insert(SidebarTab.boardTab(), at: insertIdx)
             }
             self.tabs = restoredTabs
-            if let savedSelection = saved.selectedTabID,
+            if let savedSelection = saved.selectedTabId,
                restoredTabs.contains(where: { $0.id == savedSelection })
             {
                 self.selectedTabID = savedSelection
@@ -406,7 +295,7 @@ public final class TabWorkspaceStore {
 
     public func clearRecentTickets() {
         recentTickets.removeAll()
-        persistenceStore.saveRecentTickets([])
+        engine.saveRecentTicketsSync(recents: [])
     }
 
     private func recordRecentTicket(key: String, summary: String?, issueTypeName: String) {
@@ -425,7 +314,7 @@ public final class TabWorkspaceStore {
         if recentTickets.count > Self.maxRecentTickets {
             recentTickets = Array(recentTickets.prefix(Self.maxRecentTickets))
         }
-        persistenceStore.saveRecentTickets(recentTickets)
+        engine.saveRecentTicketsSync(recents: recentTickets)
     }
 
     private func updateRecentTicketMetadata(key: String, summary: String, issueTypeName: String?) {
@@ -437,11 +326,11 @@ public final class TabWorkspaceStore {
             key: existing.key,
             summary: summary,
             issueTypeName: issueTypeName ?? existing.issueTypeName,
-            lastOpenedAt: existing.lastOpenedAt
+            lastOpenedAtMs: existing.lastOpenedAtMs
         )
         guard existing != updated else { return }
         recentTickets[index] = updated
-        persistenceStore.saveRecentTickets(recentTickets)
+        engine.saveRecentTicketsSync(recents: recentTickets)
     }
 
     public func closeSelectedTab() {
@@ -521,7 +410,7 @@ public final class TabWorkspaceStore {
 
     public func syncPrimaryBoardTab(board: BoardSummary) {
         let updated = SidebarTab.boardTab(
-            boardId: board.id,
+            boardId: Int(board.id),
             title: board.name,
             subtitle: board.projectKey
         )
@@ -552,8 +441,8 @@ public final class TabWorkspaceStore {
     }
 
     private func persist() {
-        persistenceStore.saveTabsState(
-            PersistedTabsState(tabs: tabs, selectedTabID: selectedTabID)
+        engine.saveTabsStateSync(
+            state: PersistedTabsState(tabs: tabs, selectedTabId: selectedTabID)
         )
     }
 }

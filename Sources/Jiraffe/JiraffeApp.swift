@@ -36,10 +36,10 @@ enum JiraffeEntryPoint {
 
         Task {
             do {
-                let provider = CredentialProvider()
-                let config = try provider.resolve()
-                let client = JiraClient(config: config)
-                let snapshot = try await client.fetchBoardSnapshot()
+                let engine = JiraffeEngineProvider.shared
+                await JiraffeEngineProvider.migrateLegacyUserDefaultsIfNeeded(using: engine)
+                let config = try await engine.resolveConfig()
+                let snapshot = try await engine.fetchBoardSnapshot()
 
                 print("Board: \(snapshot.board.name) (id=\(snapshot.board.id), project=\(snapshot.board.projectKey ?? "n/a"))")
                 print("Credential source: \(config.source.rawValue)")
@@ -56,7 +56,8 @@ enum JiraffeEntryPoint {
                     )
                 }
             } catch {
-                fputs("Live verification failed: \(error.localizedDescription)\n", stderr)
+                let message = (error as? JiraffeError)?.localizedErrorMessage ?? error.localizedDescription
+                fputs("Live verification failed: \(message)\n", stderr)
                 exitBox.code = 1
             }
             semaphore.signal()
@@ -85,7 +86,7 @@ final class JiraffeAppDelegate: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
-        PersistenceStore.flushPendingWrites()
+        JiraffeEngineProvider.flushPendingWrites()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -377,7 +378,7 @@ struct JiraffeApp: App {
                 urlString = baseURL.appendingPathComponent("browse").appendingPathComponent(selectedTicket.key).absoluteString
                 confirmation = "Copied link for \(selectedTicket.key)"
             } else {
-                let config = JiraConfig(baseURL: baseURL, boardId: boardId, apiToken: "")
+                let config = JiraConfig(baseURL: baseURL, boardId: Int(boardId), apiToken: "")
                 urlString = config.backlogWebURL(projectKey: viewModel.snapshot?.board.projectKey)?.absoluteString
                     ?? "\(baseURL.absoluteString)/jira/software/boards/\(boardId)/backlog"
                 confirmation = "Copied board link"

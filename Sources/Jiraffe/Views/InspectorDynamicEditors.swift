@@ -398,7 +398,7 @@ struct CascadingOptionEditorPopover: View {
     let options: [DynamicFieldOption]
     let initialParentID: String?
     let initialChildID: String?
-    let onSave: (DynamicFieldOption?, DynamicFieldOption?) -> Void
+    let onSave: (DynamicFieldOption?, DynamicFieldChildOption?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedParentID: String?
@@ -408,7 +408,7 @@ struct CascadingOptionEditorPopover: View {
         options.first(where: { $0.id == selectedParentID })
     }
 
-    private var selectedChild: DynamicFieldOption? {
+    private var selectedChild: DynamicFieldChildOption? {
         selectedParent?.children.first(where: { $0.id == selectedChildID })
     }
 
@@ -517,7 +517,7 @@ struct DateFieldEditorPopover: View {
 }
 
 struct SprintEditorPopover: View {
-    let currentSprintID: Int?
+    let currentSprintID: Int64?
     let sprints: [Sprint]
     let onSelect: (Sprint?) -> Void
 

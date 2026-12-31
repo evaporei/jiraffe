@@ -4,6 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+if [[ "${SKIP_RUST_FFI:-0}" != "1" ]]; then
+    "$ROOT_DIR/scripts/build-rust-ffi.sh" --release
+fi
+
 echo "Building Jiraffe (release)..."
 # shellcheck disable=SC2086
 swift build -c release ${SWIFT_BUILD_FLAGS:-}

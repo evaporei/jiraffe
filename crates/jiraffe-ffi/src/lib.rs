@@ -1,21 +1,24 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 
 use chrono::{Local, Utc};
 use tokio::sync::RwLock;
 
 use jiraffe_core::api::{HttpTransport, JiraClient, ReqwestTransport, TempoClient};
-use jiraffe_core::config::{CredentialProvider, JiraConfig, SettingsSnapshot, StoredSettings};
+use jiraffe_core::config::{
+    default_settings_dir, CredentialProvider, JiraConfig, SettingsSnapshot, StoredSettings,
+};
 use jiraffe_core::demo::{make_demo_bundle, DemoBundle};
 use jiraffe_core::error::JiraffeError;
 use jiraffe_core::models::{
-    build_comment_thread_items, now_epoch_ms, sort_comments_newest_first, AdfMarkdownSerializer,
-    AdfParser, Assignee, BacklogSection, BoardSnapshot, CommentThreadItem,
-    DynamicFieldUpdatePayload, JiraPriorityOption, JiraTransition, JiraTransitionField, RichBlock,
-    Sprint, TempoActivityEvent, TempoCalendarEntry, TempoDayColumn, TempoDurationFormatter,
-    TempoIssueSummary, TempoPositionedEntry, TempoSuggestion, TempoSuggestionBuilder,
-    TempoWeekMath, TempoWeekSnapshot, TempoWorklog, Ticket, TicketComment, TicketDetail,
-    SnappedWorklogDrop,
+    build_comment_thread_items, format_story_points, now_epoch_ms, sort_comments_newest_first,
+    AdfBuilder, AdfMarkdownSerializer, AdfParser, Assignee, BacklogSection, BoardSnapshot,
+    CommentThreadItem, DynamicFieldUpdatePayload, JiraPriorityOption, JiraTransition,
+    JiraTransitionField, RichBlock, SnappedWorklogDrop, Sprint, TempoActivityEvent,
+    TempoCalendarEntry, TempoDayColumn, TempoDurationFormatter, TempoIssueSummary,
+    TempoPositionedEntry, TempoSuggestion, TempoSuggestionBuilder, TempoWeekMath,
+    TempoWeekSnapshot, TempoWorklog, Ticket, TicketComment, TicketDetail,
 };
 use jiraffe_core::services::{CompanyCalendarFilter, TempoCalendarSourceEvent};
 use jiraffe_core::state::{
@@ -30,10 +33,102 @@ use jiraffe_core::storage::{
 
 uniffi::setup_scaffolding!();
 
+/// Coalesced background write queue so UI interactions never stall on disk I/O
+/// while `flush()` guarantees all pending atomic writes have landed before quit or read.
+struct WriteQueueState {
+    order: VecDeque<String>,
+    pending: HashMap<String, Box<dyn FnOnce() + Send>>,
+    in_flight: usize,
+    closed: bool,
+}
+
+struct PersistenceWriteQueue {
+    inner: Arc<(Mutex<WriteQueueState>, Condvar)>,
+}
+
+impl PersistenceWriteQueue {
+    fn new() -> Self {
+        let inner = Arc::new((
+            Mutex::new(WriteQueueState {
+                order: VecDeque::new(),
+                pending: HashMap::new(),
+                in_flight: 0,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_inner = Arc::clone(&inner);
+        let _ = thread::Builder::new()
+            .name("jiraffe-persistence".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*worker_inner;
+                loop {
+                    let job = {
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while state.order.is_empty() && !state.closed {
+                            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if let Some(key) = state.order.pop_front() {
+                            if let Some(f) = state.pending.remove(&key) {
+                                state.in_flight += 1;
+                                Some(f)
+                            } else {
+                                continue;
+                            }
+                        } else if state.closed {
+                            break;
+                        } else {
+                            continue;
+                        }
+                    };
+                    if let Some(f) = job {
+                        f();
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        state.in_flight = state.in_flight.saturating_sub(1);
+                        if state.order.is_empty() && state.in_flight == 0 {
+                            cvar.notify_all();
+                        }
+                    }
+                }
+            });
+        Self { inner }
+    }
+
+    fn enqueue(&self, key: impl Into<String>, job: impl FnOnce() + Send + 'static) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let key = key.into();
+        let is_new = !state.pending.contains_key(&key);
+        state.pending.insert(key.clone(), Box::new(job));
+        if is_new {
+            state.order.push_back(key);
+        }
+        cvar.notify_all();
+    }
+
+    fn flush(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.pending.is_empty() || state.in_flight > 0 {
+            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for PersistenceWriteQueue {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        cvar.notify_all();
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct JiraffeEngine {
     credentials: CredentialProvider,
     persistence: PersistenceStore,
+    write_queue: PersistenceWriteQueue,
     transport: Arc<dyn HttpTransport>,
     cached_config: RwLock<Option<JiraConfig>>,
     cached_user: RwLock<Option<Assignee>>,
@@ -47,6 +142,7 @@ impl JiraffeEngine {
         Ok(Arc::new(Self {
             credentials: CredentialProvider::system_default(),
             persistence: PersistenceStore::system_default(),
+            write_queue: PersistenceWriteQueue::new(),
             transport,
             cached_config: RwLock::new(None),
             cached_user: RwLock::new(None),
@@ -59,6 +155,20 @@ impl JiraffeEngine {
         Ok(Arc::new(Self {
             credentials: CredentialProvider::system_default(),
             persistence: PersistenceStore::at_directory(storage_dir),
+            write_queue: PersistenceWriteQueue::new(),
+            transport,
+            cached_config: RwLock::new(None),
+            cached_user: RwLock::new(None),
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn with_disabled_persistence() -> Result<Arc<Self>, JiraffeError> {
+        let transport: Arc<dyn HttpTransport> = Arc::new(ReqwestTransport::new()?);
+        Ok(Arc::new(Self {
+            credentials: CredentialProvider::system_default(),
+            persistence: PersistenceStore::disabled(),
+            write_queue: PersistenceWriteQueue::new(),
             transport,
             cached_config: RwLock::new(None),
             cached_user: RwLock::new(None),
@@ -374,6 +484,145 @@ impl JiraffeEngine {
 
     // MARK: - Tempo REST v4 Operations
 
+    /// Phase 1 fast Tempo week fetch: fetches Tempo worklogs, user schedule, and missing Jira issue
+    /// summaries without waiting on slower Jira changelog scans or calendar queries.
+    pub async fn fetch_tempo_week_core(
+        &self,
+        monday_date_key: String,
+        known_tickets: Vec<Ticket>,
+    ) -> Result<TempoWeekSnapshot, JiraffeError> {
+        let monday = TempoWeekMath::parse_date_key(&monday_date_key)
+            .map(TempoWeekMath::monday_of)
+            .unwrap_or_else(|| TempoWeekMath::monday_of(Local::now().date_naive()));
+        let dates = TempoWeekMath::week_dates(monday);
+        let week_start = TempoWeekMath::date_key(dates[0]);
+        let week_end = TempoWeekMath::date_key(dates[6]);
+
+        let (jira_client, tempo_client) = self.jira_and_tempo_clients().await?;
+        let user = self.fetch_current_user().await?;
+        let account_id = user
+            .account_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| JiraffeError::DecodingError {
+                service: "Tempo".to_string(),
+                detail: "Current Jira user does not have an accountId.".to_string(),
+            })?;
+
+        let (worklogs_res, schedule_res) = tokio::join!(
+            tempo_client.fetch_worklogs(&account_id, &week_start, &week_end),
+            tempo_client.fetch_user_schedule(&account_id, &week_start, &week_end),
+        );
+
+        let raw_worklogs = worklogs_res?;
+        let schedule = schedule_res.unwrap_or_default();
+
+        let mut issues_by_id: HashMap<i64, TempoIssueSummary> = HashMap::new();
+        for t in &known_tickets {
+            if let Ok(num_id) = t.id.parse::<i64>() {
+                issues_by_id.insert(
+                    num_id,
+                    TempoIssueSummary {
+                        id: num_id,
+                        key: t.key.clone(),
+                        summary: t.summary.clone(),
+                        issue_type_name: t.issue_type_name.clone(),
+                        status_name: Some(t.status.name.clone()),
+                    },
+                );
+            }
+        }
+
+        let missing_ids: Vec<i64> = raw_worklogs
+            .iter()
+            .map(|w| w.issue_id)
+            .filter(|id| !issues_by_id.contains_key(id))
+            .collect();
+        if !missing_ids.is_empty() {
+            if let Ok(fetched) = jira_client.fetch_issue_summaries(&missing_ids).await {
+                for (id, item) in fetched {
+                    issues_by_id.insert(id, item);
+                }
+            }
+        }
+
+        let mut worklogs_by_date: HashMap<String, Vec<TempoWorklog>> = HashMap::new();
+        for wl in raw_worklogs {
+            let enriched = wl.with_issue(issues_by_id.get(&wl.issue_id).cloned());
+            worklogs_by_date
+                .entry(enriched.start_date.clone())
+                .or_default()
+                .push(enriched);
+        }
+        for list in worklogs_by_date.values_mut() {
+            list.sort_by(|a, b| {
+                a.start_time_seconds
+                    .cmp(&b.start_time_seconds)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+
+        let days: Vec<TempoDayColumn> = dates
+            .into_iter()
+            .map(|d| {
+                let dk = TempoWeekMath::date_key(d);
+                let sched = schedule.get(&dk);
+                let required = sched
+                    .map(|s| s.required_seconds)
+                    .unwrap_or_else(|| TempoWeekMath::default_required_seconds(d));
+                let day_type = sched.map(|s| s.day_type.clone()).unwrap_or_else(|| {
+                    if required == 0 {
+                        "NON_WORKING_DAY".to_string()
+                    } else {
+                        "WORKING_DAY".to_string()
+                    }
+                });
+                TempoDayColumn {
+                    worklogs: worklogs_by_date.remove(&dk).unwrap_or_default(),
+                    suggestions: Vec::new(),
+                    date_key: dk,
+                    required_seconds: required,
+                    day_type,
+                }
+            })
+            .collect();
+
+        Ok(TempoWeekSnapshot {
+            week_start,
+            week_end,
+            user,
+            days,
+            fetched_at_ms: now_epoch_ms(),
+        })
+    }
+
+    /// Phase 2 Tempo fetch: fetches Jira changelog & comment activity events for the target week.
+    pub async fn fetch_tempo_jira_activity(
+        &self,
+        monday_date_key: String,
+    ) -> Result<Vec<TempoActivityEvent>, JiraffeError> {
+        let monday = TempoWeekMath::parse_date_key(&monday_date_key)
+            .map(TempoWeekMath::monday_of)
+            .unwrap_or_else(|| TempoWeekMath::monday_of(Local::now().date_naive()));
+        let dates = TempoWeekMath::week_dates(monday);
+        let week_start = TempoWeekMath::date_key(dates[0]);
+        let week_end = TempoWeekMath::date_key(dates[6]);
+
+        let jira_client = self.jira_client().await?;
+        let user = self.fetch_current_user().await?;
+        let account_id = user
+            .account_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| JiraffeError::DecodingError {
+                service: "Tempo".to_string(),
+                detail: "Current Jira user does not have an accountId.".to_string(),
+            })?;
+        jira_client
+            .fetch_user_activity_events(&account_id, &week_start, &week_end)
+            .await
+    }
+
     pub async fn fetch_tempo_week(
         &self,
         monday_date_key: String,
@@ -606,7 +855,134 @@ impl JiraffeEngine {
         tempo_client.delete_worklog(worklog_id).await
     }
 
-    // MARK: - Persistence Wrappers (Async Off-Main-Thread)
+    // MARK: - Persistence Wrappers (Async + Sync Hydration + Coalesced Write Queue)
+
+    pub fn has_saved_settings_file_sync(&self) -> bool {
+        default_settings_dir().join("settings.json").exists()
+    }
+
+    pub fn flush_persistence_sync(&self) {
+        self.write_queue.flush();
+    }
+
+    pub fn load_tabs_state_sync(&self) -> Option<PersistedTabsState> {
+        self.write_queue.flush();
+        self.persistence.load_tabs_state()
+    }
+
+    pub fn save_tabs_state_sync(&self, state: PersistedTabsState) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("tabs", move || {
+            let _ = p.save_tabs_state(&state);
+        });
+    }
+
+    pub fn load_backlog_state_sync(&self) -> Option<PersistedBacklogState> {
+        self.write_queue.flush();
+        self.persistence.load_backlog_state()
+    }
+
+    pub fn save_backlog_state_sync(&self, state: PersistedBacklogState) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("backlog", move || {
+            let _ = p.save_backlog_state(&state);
+        });
+    }
+
+    pub fn load_board_snapshot_sync(&self) -> Option<BoardSnapshot> {
+        self.write_queue.flush();
+        self.persistence.load_board_snapshot()
+    }
+
+    pub fn save_board_snapshot_sync(&self, snapshot: BoardSnapshot) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("board", move || {
+            let _ = p.save_board_snapshot(&snapshot);
+        });
+    }
+
+    pub fn load_ticket_cache_sync(&self) -> HashMap<String, PersistedTicketCacheEntry> {
+        self.write_queue.flush();
+        self.persistence.load_ticket_cache()
+    }
+
+    pub fn save_ticket_entry_sync(&self, entry: PersistedTicketCacheEntry) {
+        let p = self.persistence.clone();
+        let queue_key = format!("ticket:{}", entry.key.to_ascii_uppercase());
+        self.write_queue.enqueue(queue_key, move || {
+            let _ = p.save_ticket_entry(&entry);
+        });
+    }
+
+    pub fn delete_ticket_entry_sync(&self, key: String) {
+        let p = self.persistence.clone();
+        let queue_key = format!("ticket:{}", key.to_ascii_uppercase());
+        self.write_queue.enqueue(queue_key, move || {
+            p.delete_ticket_entry(&key);
+        });
+    }
+
+    pub fn load_inspector_layout_sync(&self) -> Option<PersistedInspectorLayout> {
+        self.write_queue.flush();
+        self.persistence.load_inspector_layout()
+    }
+
+    pub fn save_inspector_layout_sync(&self, layout: PersistedInspectorLayout) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("inspector", move || {
+            let _ = p.save_inspector_layout(&layout);
+        });
+    }
+
+    pub fn clear_inspector_layout_sync(&self) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("inspector", move || {
+            p.clear_inspector_layout();
+        });
+    }
+
+    pub fn load_recent_tickets_sync(&self) -> Vec<RecentTicket> {
+        self.write_queue.flush();
+        self.persistence.load_recent_tickets()
+    }
+
+    pub fn save_recent_tickets_sync(&self, recents: Vec<RecentTicket>) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("recents", move || {
+            let _ = p.save_recent_tickets(&recents);
+        });
+    }
+
+    pub fn load_ticket_activity_sync(&self) -> Vec<TempoActivityEvent> {
+        self.write_queue.flush();
+        self.persistence.load_ticket_activity()
+    }
+
+    pub fn save_ticket_activity_sync(&self, events: Vec<TempoActivityEvent>) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("activity", move || {
+            let _ = p.save_ticket_activity(&events);
+        });
+    }
+
+    pub fn load_tempo_favorites_sync(&self) -> Vec<TempoIssueSummary> {
+        self.write_queue.flush();
+        self.persistence.load_tempo_favorites()
+    }
+
+    pub fn save_tempo_favorites_sync(&self, favorites: Vec<TempoIssueSummary>) {
+        let p = self.persistence.clone();
+        self.write_queue.enqueue("favorites", move || {
+            let _ = p.save_tempo_favorites(&favorites);
+        });
+    }
+
+    pub async fn save_board_snapshot(&self, snapshot: BoardSnapshot) -> Result<(), JiraffeError> {
+        let p = self.persistence.clone();
+        tokio::task::spawn_blocking(move || p.save_board_snapshot(&snapshot))
+            .await
+            .map_err(|e| JiraffeError::StorageError { detail: e.to_string() })?
+    }
 
     pub async fn load_tabs_state(&self) -> Option<PersistedTabsState> {
         let p = self.persistence.clone();
@@ -808,6 +1184,14 @@ pub fn mention_map_from_users(users: Vec<Assignee>) -> HashMap<String, String> {
 }
 
 #[uniffi::export]
+pub fn collect_local_mention_candidates(
+    detail: Option<TicketDetail>,
+    board_assignees: Vec<Assignee>,
+) -> Vec<Assignee> {
+    MentionHelper::collect_local_candidates(detail.as_ref(), &board_assignees)
+}
+
+#[uniffi::export]
 pub fn build_comment_threads(comments: Vec<TicketComment>) -> Vec<CommentThreadItem> {
     build_comment_thread_items(&comments)
 }
@@ -828,8 +1212,28 @@ pub fn adf_markdown_from_blocks(blocks: Vec<RichBlock>) -> String {
 }
 
 #[uniffi::export]
+pub fn parse_markdown_to_blocks(text: String) -> Vec<RichBlock> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let doc = AdfBuilder::document_value(trimmed, &HashMap::new());
+    AdfParser::parse_blocks(&doc, "b")
+}
+
+#[uniffi::export]
+pub fn parse_adf_document_json(json_str: String) -> Vec<RichBlock> {
+    AdfParser::parse_document_str(&json_str)
+}
+
+#[uniffi::export]
 pub fn linkify_bare_urls(markdown: String) -> String {
     AdfParser::linkify_bare_urls(&markdown)
+}
+
+#[uniffi::export]
+pub fn format_story_points_ffi(points: f64) -> String {
+    format_story_points(points)
 }
 
 #[uniffi::export]
@@ -845,6 +1249,16 @@ pub fn parse_tempo_duration_seconds(input: String) -> Option<i32> {
 #[uniffi::export]
 pub fn format_tempo_clock(seconds_from_midnight: i32) -> String {
     TempoDurationFormatter::format_clock(seconds_from_midnight)
+}
+
+#[uniffi::export]
+pub fn format_tempo_clock_for_api(seconds_from_midnight: i32) -> String {
+    TempoDurationFormatter::format_clock_for_api(seconds_from_midnight)
+}
+
+#[uniffi::export]
+pub fn parse_tempo_start_time_seconds(value: Option<String>) -> i32 {
+    TempoDurationFormatter::parse_start_time_seconds(value.as_deref())
 }
 
 #[uniffi::export]
@@ -897,6 +1311,26 @@ pub fn snap_moved_worklog(
 }
 
 #[uniffi::export]
+pub fn company_domain_from_email(email: String) -> Option<String> {
+    CompanyCalendarFilter::domain_from_email(&email)
+}
+
+#[uniffi::export]
+pub fn calendar_matches_company(
+    calendar_title: String,
+    source_title: String,
+    user_email: String,
+    company_domain: String,
+) -> bool {
+    CompanyCalendarFilter::calendar_matches_company(
+        &calendar_title,
+        &source_title,
+        &user_email,
+        &company_domain,
+    )
+}
+
+#[uniffi::export]
 pub fn filter_company_calendar_events(
     events: Vec<TempoCalendarSourceEvent>,
     user_email: String,
@@ -905,7 +1339,52 @@ pub fn filter_company_calendar_events(
 }
 
 #[uniffi::export]
+pub fn build_jira_suggestions(
+    events: Vec<TempoActivityEvent>,
+    logged_worklogs: Vec<TempoWorklog>,
+    week_date_keys: Vec<String>,
+) -> HashMap<String, Vec<TempoSuggestion>> {
+    let key_set: HashSet<String> = week_date_keys.into_iter().collect();
+    TempoSuggestionBuilder::build_suggestions_local(&events, &logged_worklogs, &key_set)
+}
+
+#[uniffi::export]
+pub fn build_jira_suggestions_utc(
+    events: Vec<TempoActivityEvent>,
+    logged_worklogs: Vec<TempoWorklog>,
+    week_date_keys: Vec<String>,
+    cluster_gap_ms: i64,
+    max_session_seconds: i32,
+) -> HashMap<String, Vec<TempoSuggestion>> {
+    let key_set: HashSet<String> = week_date_keys.into_iter().collect();
+    TempoSuggestionBuilder::build_suggestions_utc(
+        &events,
+        &logged_worklogs,
+        &key_set,
+        cluster_gap_ms,
+        max_session_seconds,
+    )
+}
+
+#[uniffi::export]
 pub fn build_calendar_suggestions(
+    calendar_events: Vec<TempoCalendarSourceEvent>,
+    logged_worklogs: Vec<TempoWorklog>,
+    week_date_keys: Vec<String>,
+    known_issues_by_key: HashMap<String, TempoIssueSummary>,
+) -> HashMap<String, Vec<TempoSuggestion>> {
+    let key_set: HashSet<String> = week_date_keys.into_iter().collect();
+    TempoSuggestionBuilder::build_calendar_suggestions_in_tz(
+        &calendar_events,
+        &logged_worklogs,
+        &key_set,
+        &known_issues_by_key,
+        &Local,
+    )
+}
+
+#[uniffi::export]
+pub fn build_calendar_suggestions_utc(
     calendar_events: Vec<TempoCalendarSourceEvent>,
     logged_worklogs: Vec<TempoWorklog>,
     week_date_keys: Vec<String>,
@@ -960,4 +1439,83 @@ pub fn move_ticket_optimistically(
 #[uniffi::export]
 pub fn load_demo_bundle() -> DemoBundle {
     make_demo_bundle(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiraffe_core::state::SidebarTab;
+
+    #[test]
+    fn parse_markdown_to_blocks_roundtrips_headings_and_paragraphs() {
+        let blocks = parse_markdown_to_blocks("# Title\n\nHello **world**".to_string());
+        assert_eq!(blocks.len(), 2);
+        let md = adf_markdown_from_blocks(blocks);
+        assert!(md.contains("Title"));
+        assert!(md.contains("Hello **world**"));
+    }
+
+    #[test]
+    fn engine_sync_persistence_queue_flushes_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "jiraffe-ffi-test-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let engine = JiraffeEngine::with_storage_directory(dir.to_string_lossy().into_owned())
+            .expect("create engine");
+
+        let tabs_state = PersistedTabsState {
+            tabs: vec![SidebarTab::tempo_tab("My Work", Some("Week".into()))],
+            selected_tab_id: Some("tempo-my-work".into()),
+        };
+        engine.save_tabs_state_sync(tabs_state.clone());
+        engine.flush_persistence_sync();
+
+        let loaded = engine.load_tabs_state_sync();
+        assert_eq!(loaded, Some(tabs_state));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn company_calendar_helpers_match_expected_domain() {
+        assert_eq!(
+            company_domain_from_email("Grace@Savanna.Dev".into()),
+            Some("savanna.dev".into())
+        );
+        assert!(calendar_matches_company(
+            "grace@savanna.dev".into(),
+            "Google".into(),
+            "grace@savanna.dev".into(),
+            "savanna.dev".into()
+        ));
+    }
+
+    #[test]
+    fn tempo_suggestion_helpers_produce_and_merge_entries() {
+        let ev = TempoCalendarSourceEvent {
+            id: "ev-1".into(),
+            title: "JRF-404 sync".into(),
+            notes: None,
+            location: None,
+            start_date_ms: 1_767_261_600_000, // 2026-01-01 10:00:00 UTC
+            end_date_ms: 1_767_265_200_000,   // 2026-01-01 11:00:00 UTC
+            calendar_title: "Work".into(),
+            source_title: "savanna.dev".into(),
+            organizer_email: Some("grace@savanna.dev".into()),
+            attendee_emails: vec![],
+            is_all_day: false,
+            is_declined: false,
+            is_canceled: false,
+            is_free: false,
+        };
+        let cal = build_calendar_suggestions_utc(
+            vec![ev],
+            vec![],
+            vec!["2026-01-01".into()],
+            HashMap::new(),
+        );
+        assert_eq!(cal.get("2026-01-01").map(Vec::len), Some(1));
+    }
 }

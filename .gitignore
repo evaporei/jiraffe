@@ -9,3 +9,7 @@ target/
 !.env.example
 xcuserdata/
 *.xcodeproj
+Sources/CJiraffeFFI/lib/*.a
+Sources/CJiraffeFFI/include/*.h
+Sources/CJiraffeFFI/include/module.modulemap
+Sources/JiraffeFFI/Generated/*.swift

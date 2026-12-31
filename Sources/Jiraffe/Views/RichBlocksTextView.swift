@@ -636,7 +636,7 @@ private enum RichDocumentBuilder {
 
                 switch block {
                 case .heading(_, let level, let markdown):
-                    let font = headingFont(level: level)
+                    let font = headingFont(level: Int(level))
                     let style = NSMutableParagraphStyle()
                     style.lineSpacing = pt(2)
                     style.firstLineHeadIndent = baseIndent
@@ -845,7 +845,7 @@ private enum RichDocumentBuilder {
                     let panelInsetX = baseIndent + pt(12)
                     let panelTailX = tailInset + pt(12)
                     appendBlocks(
-                        nested,
+                        nested.map(\.asRichBlock),
                         nestingDepth: nestingDepth + 1,
                         baseIndent: panelInsetX,
                         tailInset: panelTailX,

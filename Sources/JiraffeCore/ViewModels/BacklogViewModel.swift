@@ -101,25 +101,17 @@ public final class BacklogViewModel {
     private var hasInitializedExpansion = false
     private var hasRefreshedThisSession = false
     private var isHydrating = true
-    private let credentialProvider: CredentialProvider
-    private let persistenceStore: PersistenceStore
-    private let clientFactory: @Sendable (JiraConfig) -> JiraClient
+    private let engine: JiraffeEngine
 
-    public init(
-        credentialProvider: CredentialProvider = CredentialProvider(),
-        persistenceStore: PersistenceStore = PersistenceStore(),
-        clientFactory: @escaping @Sendable (JiraConfig) -> JiraClient = { JiraClient(config: $0) }
-    ) {
-        self.credentialProvider = credentialProvider
-        self.persistenceStore = persistenceStore
-        self.clientFactory = clientFactory
+    public init(engine: JiraffeEngine = JiraffeEngineProvider.shared) {
+        self.engine = engine
 
-        if let cachedSnapshot = persistenceStore.loadBoardSnapshot() {
+        if let cachedSnapshot = engine.loadBoardSnapshotSync() {
             self.snapshot = cachedSnapshot
         }
-        if let savedUI = persistenceStore.loadBacklogState() {
+        if let savedUI = engine.loadBacklogStateSync() {
             self.hideEmptySprints = savedUI.hideEmptySprints
-            if let savedAssignees = savedUI.selectedAssigneeIDs {
+            if let savedAssignees = savedUI.selectedAssigneeIds {
                 self.selectedAssigneeIDs = Set(savedAssignees)
             }
             if let savedStatuses = savedUI.selectedStatusNames {
@@ -128,12 +120,12 @@ public final class BacklogViewModel {
             if let savedExcluded = savedUI.excludedStatusNames {
                 self.excludedStatusNames = Set(savedExcluded)
             }
-            if let savedExpanded = savedUI.expandedSectionIDs {
+            if let savedExpanded = savedUI.expandedSectionIds {
                 self.expandedSectionIDs = Set(savedExpanded)
                 self.hasInitializedExpansion = true
             }
         } else if let cachedSnapshot = self.snapshot {
-            self.expandedSectionIDs = Self.defaultExpandedSectionIDs(for: cachedSnapshot.sections)
+            self.expandedSectionIDs = Set(defaultExpandedSections(snapshot: cachedSnapshot))
             self.hasInitializedExpansion = true
         }
         self.isHydrating = false
@@ -310,9 +302,6 @@ public final class BacklogViewModel {
                 if autoExpand || (hideEmptySprints && !section.isBacklog) {
                     return nil
                 }
-                if section.tickets.isEmpty && hideEmptySprints && !section.isBacklog {
-                    return nil
-                }
                 return BacklogSection(
                     kind: section.kind,
                     tickets: [],
@@ -358,7 +347,6 @@ public final class BacklogViewModel {
     }
 
     public func toggleStatusFilter(_ statusName: String) {
-        // Plain-clicking an excluded status clears the exclusion first.
         if excludedStatusNames.contains(statusName) {
             excludedStatusNames.remove(statusName)
             persistUIState()
@@ -454,11 +442,10 @@ public final class BacklogViewModel {
         persistUIState()
     }
 
-    /// Resolves and caches `activeConfig` off `@MainActor` so links (`⌘L`, browser buttons,
-    /// Jira URL interception) use the real Jira base URL even when launching onto a Ticket or Tempo tab.
     public func ensureConfigLoaded() async {
         guard activeConfig == nil else { return }
-        if let resolved = try? await credentialProvider.resolveAsync() {
+        await JiraffeEngineProvider.migrateLegacyUserDefaultsIfNeeded(using: engine)
+        if let resolved = try? await engine.resolveConfig() {
             self.activeConfig = resolved
         }
     }
@@ -474,11 +461,12 @@ public final class BacklogViewModel {
         defer { isLoading = false }
 
         do {
-            let config = try await credentialProvider.resolveAsync()
+            await JiraffeEngineProvider.migrateLegacyUserDefaultsIfNeeded(using: engine)
+            let config = try await engine.resolveConfig()
             self.activeConfig = config
-            let client = clientFactory(config)
-            async let snapshotTask = client.fetchBoardSnapshot()
-            async let prioritiesTask: [JiraPriorityOption]? = try? client.fetchPriorities()
+
+            async let snapshotTask = engine.fetchBoardSnapshot()
+            async let prioritiesTask: [JiraPriorityOption]? = try? await engine.fetchPriorities()
 
             let fetched = try await snapshotTask
             if let fetchedPriorities = await prioritiesTask, !fetchedPriorities.isEmpty {
@@ -486,15 +474,14 @@ public final class BacklogViewModel {
             }
             self.snapshot = fetched
             self.hasRefreshedThisSession = true
-            persistenceStore.saveBoardSnapshot(fetched)
 
             if !hasInitializedExpansion {
-                expandedSectionIDs = Self.defaultExpandedSectionIDs(for: fetched.sections)
+                expandedSectionIDs = Set(defaultExpandedSections(snapshot: fetched))
                 hasInitializedExpansion = true
                 persistUIState()
             }
         } catch {
-            self.errorMessage = error.localizedDescription
+            self.errorMessage = Self.errorText(error)
         }
     }
 
@@ -507,6 +494,7 @@ public final class BacklogViewModel {
         activeConfig = nil
         hasInitializedExpansion = false
         hasRefreshedThisSession = false
+        await engine.invalidateConfigCache()
         await refresh()
     }
 
@@ -517,8 +505,7 @@ public final class BacklogViewModel {
     }
 
     public func fetchTransitions(for ticketKey: String) async throws -> [JiraTransition] {
-        let client = try await resolvedClient()
-        let raw = try await client.fetchTransitions(issueKey: ticketKey)
+        let raw = try await engine.fetchTransitions(issueKey: ticketKey)
         return raw.sorted { lhs, rhs in
             let lKey = Self.statusSortKey(lhs.toStatus)
             let rKey = Self.statusSortKey(rhs.toStatus)
@@ -535,8 +522,7 @@ public final class BacklogViewModel {
     ) async -> [String: DynamicFieldUpdatePayload] {
         guard !fields.isEmpty else { return [:] }
         do {
-            let client = try await resolvedClient()
-            return try await client.fetchIssueTransitionPrefill(
+            return try await engine.fetchTransitionPrefill(
                 issueKey: ticketKey,
                 fields: fields,
                 availableSprints: availableSprints
@@ -547,18 +533,18 @@ public final class BacklogViewModel {
     }
 
     public func searchAssignableUsers(query: String) async throws -> [Assignee] {
-        let client = try await resolvedClient()
         let projectKey = snapshot?.board.projectKey ?? "DEMO"
-        return try await client.searchAssignableUsers(projectKey: projectKey, query: query, maxResults: 25)
+        return try await engine.searchAssignableUsers(
+            projectKey: projectKey,
+            query: query,
+            maxResults: 25
+        )
     }
 
-    /// Searches all active Jira users (devs, QA, PMs, etc.) for `@mention` autocompletion in comments,
-    /// falling back to project-assignable users if `/user/search` is restricted.
     public func searchMentionableUsers(query: String, ticketKey: String? = nil) async throws -> [Assignee] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let client = try await resolvedClient()
-        if let users = try? await client.searchUsers(query: trimmed, maxResults: 15), !users.isEmpty {
+        if let users = try? await engine.searchUsers(query: trimmed, maxResults: 15), !users.isEmpty {
             return users
         }
         let fallbackProject: String = {
@@ -567,19 +553,21 @@ public final class BacklogViewModel {
             }
             return snapshot?.board.projectKey ?? "DEMO"
         }()
-        return try await client.searchAssignableUsers(projectKey: fallbackProject, query: trimmed, maxResults: 15)
+        return try await engine.searchAssignableUsers(
+            projectKey: fallbackProject,
+            query: trimmed,
+            maxResults: 15
+        )
     }
 
     public func searchLabels(query: String) async throws -> [String] {
-        let client = try await resolvedClient()
-        return try await client.searchLabels(query: query)
+        try await engine.searchLabels(query: query)
     }
 
     public func searchRemoteIssues(query: String, maxResults: Int = 10) async throws -> [Ticket] {
-        let client = try await resolvedClient()
-        return try await client.searchIssues(
+        try await engine.searchIssues(
             query: query,
-            maxResults: maxResults,
+            maxResults: UInt32(max(1, maxResults)),
             estimationFieldId: snapshot?.estimationFieldId
         )
     }
@@ -612,17 +600,14 @@ public final class BacklogViewModel {
     }
 
     @discardableResult
-    public func updateSummary(
-        ticketKey: String,
-        summary: String
-    ) async -> Bool {
+    public func updateSummary(ticketKey: String, summary: String) async -> Bool {
         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         return await performOptimisticTicketUpdate(
             ticketKey: ticketKey,
             transform: { $0.updating(summary: trimmed) },
-            remoteUpdate: { client, _ in
-                try await client.updateIssueSummary(key: ticketKey, summary: trimmed)
+            remoteUpdate: { _ in
+                try await self.engine.updateIssueSummary(key: ticketKey, summary: trimmed)
             }
         )
     }
@@ -637,8 +622,8 @@ public final class BacklogViewModel {
         await performOptimisticTicketUpdate(
             ticketKey: ticketKey,
             transform: { $0.updating(status: transition.toStatus) },
-            remoteUpdate: { client, _ in
-                try await client.transitionIssue(
+            remoteUpdate: { _ in
+                try await self.engine.transitionIssue(
                     key: ticketKey,
                     transitionId: transition.id,
                     fields: fields,
@@ -648,16 +633,13 @@ public final class BacklogViewModel {
         )
     }
 
-    /// Executes a transition with prompted fields/comment, throwing on Jira validation errors
-    /// so the transition modal can display the error inline without dismissing.
     public func submitTransitionPrompt(
         ticketKey: String,
         transition: JiraTransition,
         fields: [String: DynamicFieldUpdatePayload],
         comment: String?
     ) async throws {
-        let client = try await resolvedClient()
-        try await client.transitionIssue(
+        try await engine.transitionIssue(
             key: ticketKey,
             transitionId: transition.id,
             fields: fields,
@@ -671,29 +653,23 @@ public final class BacklogViewModel {
     }
 
     @discardableResult
-    public func updatePriority(
-        ticketKey: String,
-        priority: JiraPriorityOption
-    ) async -> Bool {
+    public func updatePriority(ticketKey: String, priority: JiraPriorityOption) async -> Bool {
         await performOptimisticTicketUpdate(
             ticketKey: ticketKey,
             transform: { $0.updating(priorityName: .some(priority.name)) },
-            remoteUpdate: { client, _ in
-                try await client.updateIssuePriority(key: ticketKey, priority: priority)
+            remoteUpdate: { _ in
+                try await self.engine.updateIssuePriority(key: ticketKey, priority: priority)
             }
         )
     }
 
     @discardableResult
-    public func updateStoryPoints(
-        ticketKey: String,
-        points: Double?
-    ) async -> Bool {
+    public func updateStoryPoints(ticketKey: String, points: Double?) async -> Bool {
         await performOptimisticTicketUpdate(
             ticketKey: ticketKey,
             transform: { $0.updating(storyPoints: .some(points)) },
-            remoteUpdate: { client, estimationFieldId in
-                try await client.updateIssueStoryPoints(
+            remoteUpdate: { estimationFieldId in
+                try await self.engine.updateIssueStoryPoints(
                     key: ticketKey,
                     points: points,
                     estimationFieldId: estimationFieldId
@@ -703,58 +679,34 @@ public final class BacklogViewModel {
     }
 
     @discardableResult
-    public func updateAssignee(
-        ticketKey: String,
-        assignee: Assignee?
-    ) async -> Bool {
+    public func updateAssignee(ticketKey: String, assignee: Assignee?) async -> Bool {
         await performOptimisticTicketUpdate(
             ticketKey: ticketKey,
             transform: { $0.updating(assignee: .some(assignee)) },
-            remoteUpdate: { client, _ in
-                try await client.updateIssueAssignee(key: ticketKey, accountId: assignee?.accountId)
+            remoteUpdate: { _ in
+                try await self.engine.updateIssueAssignee(
+                    key: ticketKey,
+                    accountId: assignee?.accountId
+                )
             }
         )
     }
 
-    /// Syncs edits made inside an open ticket detail tab back into the cached board snapshot immediately.
     @discardableResult
-    public func moveTicket(
-        key: String,
-        toSectionID destinationSectionID: String
-    ) async -> Bool {
-        guard let previousSnapshot = snapshot else { return false }
-
-        guard let sourceSectionIndex = previousSnapshot.sections.firstIndex(where: { section in
-            section.tickets.contains(where: { $0.key == key })
-        }),
-              let sourceTicketIndex = previousSnapshot.sections[sourceSectionIndex].tickets.firstIndex(where: { $0.key == key }),
-              let destSectionIndex = previousSnapshot.sections.firstIndex(where: { $0.id == destinationSectionID }),
-              sourceSectionIndex != destSectionIndex
+    public func moveTicket(key: String, toSectionID destinationSectionID: String) async -> Bool {
+        guard let previousSnapshot = snapshot,
+              let sourceSection = previousSnapshot.sections.first(where: { $0.tickets.contains(where: { $0.key == key }) }),
+              sourceSection.id != destinationSectionID,
+              let destSection = previousSnapshot.sections.first(where: { $0.id == destinationSectionID }),
+              let updatedSnapshot = moveTicketOptimistically(
+                  snapshot: previousSnapshot,
+                  ticketKey: key,
+                  destinationSectionId: destinationSectionID,
+                  beforeTicketKey: nil
+              )
         else {
             return false
         }
-
-        let movingTicket = previousSnapshot.sections[sourceSectionIndex].tickets[sourceTicketIndex]
-        let destSection = previousSnapshot.sections[destSectionIndex]
-
-        // Build updated sections optimistically (cross-sprint / backlog move only; no reordering)
-        var newSections = previousSnapshot.sections.map { $0.tickets }
-        newSections[sourceSectionIndex].remove(at: sourceTicketIndex)
-        newSections[destSectionIndex].append(movingTicket)
-
-        let rebuiltSections = zip(previousSnapshot.sections, newSections).map { section, tickets in
-            BacklogSection(
-                kind: section.kind,
-                tickets: tickets,
-                boardId: previousSnapshot.board.id
-            )
-        }
-        let updatedSnapshot = BoardSnapshot(
-            board: previousSnapshot.board,
-            estimationFieldId: previousSnapshot.estimationFieldId,
-            sections: rebuiltSections,
-            fetchedAt: previousSnapshot.fetchedAt
-        )
 
         errorMessage = nil
         updatingTicketKeys.insert(key)
@@ -763,18 +715,21 @@ public final class BacklogViewModel {
         self.snapshot = updatedSnapshot
 
         do {
-            let client = try await resolvedClient()
             switch destSection.kind {
             case .sprint(let sprint):
-                try await client.moveIssueToSprint(key: key, sprintId: sprint.id)
+                try await engine.moveIssueToSprint(
+                    key: key,
+                    sprintId: sprint.id,
+                    rankBeforeIssue: nil
+                )
             case .backlog:
-                try await client.moveIssueToBacklog(key: key)
+                try await engine.moveIssueToBacklog(key: key)
             }
-            persistenceStore.saveBoardSnapshot(updatedSnapshot)
+            engine.saveBoardSnapshotSync(snapshot: updatedSnapshot)
             return true
         } catch {
             self.snapshot = previousSnapshot
-            self.errorMessage = "Couldn't move \(key) to \(destSection.title): \(error.localizedDescription)"
+            self.errorMessage = "Couldn't move \(key) to \(destSection.title): \(Self.errorText(error))"
             return false
         }
     }
@@ -803,28 +758,17 @@ public final class BacklogViewModel {
         }
         guard updated != currentSnapshot else { return }
         self.snapshot = updated
-        persistenceStore.saveBoardSnapshot(updated)
+        engine.saveBoardSnapshotSync(snapshot: updated)
     }
 
     public func dismissError() {
         errorMessage = nil
     }
 
-    private func resolvedClient() async throws -> JiraClient {
-        let config: JiraConfig
-        if let activeConfig {
-            config = activeConfig
-        } else {
-            config = try await credentialProvider.resolveAsync()
-            self.activeConfig = config
-        }
-        return clientFactory(config)
-    }
-
     private func performOptimisticTicketUpdate(
         ticketKey: String,
         transform: (Ticket) -> Ticket,
-        remoteUpdate: (JiraClient, String) async throws -> Void
+        remoteUpdate: (String) async throws -> Void
     ) async -> Bool {
         guard let previousSnapshot = snapshot else { return false }
         errorMessage = nil
@@ -839,13 +783,12 @@ public final class BacklogViewModel {
         self.snapshot = updatedSnapshot
 
         do {
-            let client = try await resolvedClient()
-            try await remoteUpdate(client, previousSnapshot.estimationFieldId)
-            persistenceStore.saveBoardSnapshot(updatedSnapshot)
+            try await remoteUpdate(previousSnapshot.estimationFieldId)
+            engine.saveBoardSnapshotSync(snapshot: updatedSnapshot)
             return true
         } catch {
             self.snapshot = previousSnapshot
-            self.errorMessage = "Couldn't update \(ticketKey): \(error.localizedDescription)"
+            self.errorMessage = "Couldn't update \(ticketKey): \(Self.errorText(error))"
             return false
         }
     }
@@ -869,20 +812,24 @@ public final class BacklogViewModel {
             board: snapshot.board,
             estimationFieldId: snapshot.estimationFieldId,
             sections: updatedSections,
-            fetchedAt: snapshot.fetchedAt
+            fetchedAtMs: snapshot.fetchedAtMs
         )
     }
 
     private func persistUIState() {
-        persistenceStore.saveBacklogState(
-            PersistedBacklogState(
-                expandedSectionIDs: hasInitializedExpansion ? expandedSectionIDs.sorted() : nil,
+        engine.saveBacklogStateSync(
+            state: PersistedBacklogState(
+                expandedSectionIds: hasInitializedExpansion ? expandedSectionIDs.sorted() : nil,
                 hideEmptySprints: hideEmptySprints,
-                selectedAssigneeIDs: selectedAssigneeIDs.isEmpty ? nil : selectedAssigneeIDs.sorted(),
+                selectedAssigneeIds: selectedAssigneeIDs.isEmpty ? nil : selectedAssigneeIDs.sorted(),
                 selectedStatusNames: selectedStatusNames.isEmpty ? nil : selectedStatusNames.sorted(),
                 excludedStatusNames: excludedStatusNames.isEmpty ? nil : excludedStatusNames.sorted()
             )
         )
+    }
+
+    private static func errorText(_ error: Error) -> String {
+        (error as? JiraffeError)?.localizedErrorMessage ?? error.localizedDescription
     }
 
     private static let preferredStatusOrder: [String: Int] = [
@@ -910,12 +857,9 @@ public final class BacklogViewModel {
         return (categoryRank, workflowRank)
     }
 
-    // MARK: - Helpers
-
     public static func defaultExpandedSectionIDs(for sections: [BacklogSection]) -> Set<String> {
         var ids: Set<String> = []
         for section in sections {
-            // Expand active sprint and populated future sprints; keep empty future sprints & Backlog collapsed initially.
             if !section.isBacklog && (!section.tickets.isEmpty || section.isActiveSprint) {
                 ids.insert(section.id)
             }

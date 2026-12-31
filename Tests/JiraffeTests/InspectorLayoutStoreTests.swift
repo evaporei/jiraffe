@@ -21,10 +21,9 @@ struct InspectorLayoutStoreTests {
     @Test("Partitions default pinned fields including dynamically matched Sprint, populated others, and empty more fields")
     @MainActor
     func defaultPartitioning() {
-        let store = InspectorLayoutStore(persistenceStore: .disabled)
+        let store = InspectorLayoutStore(engine: JiraffeEngineProvider.disabled())
         let result = store.partition(sampleFields)
 
-        // Default pinned includes Priority, Labels, Assignee, Reporter, Sprint, Due date (even though empty!), Story Points
         #expect(result.pinned.map(\.name) == [
             "Priority", "Labels", "Assignee", "Reporter", "Sprint", "Due date", "Story Points"
         ])
@@ -32,24 +31,25 @@ struct InspectorLayoutStoreTests {
         #expect(result.moreEmpty.map(\.name) == ["QA Assignee"])
     }
 
-    @Test("Pins, unpins, reorders, resets, and persists custom layout across launches")
+    @Test("Pins, unpins, reorders, resets, and persists custom layout across launches via Rust persistence")
     @MainActor
     func pinReorderAndPersist() {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tempDir) }
-        let persistence = PersistenceStore(baseDirectoryURL: tempDir)
+        let engine = JiraffeEngineProvider.atDirectory(tempDir)
 
-        let store1 = InspectorLayoutStore(persistenceStore: persistence)
+        let store1 = InspectorLayoutStore(engine: engine)
         let fields = sampleFields
 
-        // Pin empty QA Assignee and Technical Team, then move Technical Team to top and unpin Labels
         store1.pin("customfield_17405", availableFields: fields)
         store1.pin("customfield_14390", availableFields: fields)
         store1.moveToTop("customfield_14390", availableFields: fields)
         store1.unpin("labels", availableFields: fields)
+        engine.flushPersistenceSync()
 
-        // Simulate relaunch
-        let store2 = InspectorLayoutStore(persistenceStore: persistence)
+        // Simulate relaunch with fresh engine at same storage dir
+        let engine2 = JiraffeEngineProvider.atDirectory(tempDir)
+        let store2 = InspectorLayoutStore(engine: engine2)
         #expect(store2.hasCustomizedLayout)
         let partitioned = store2.partition(fields)
         #expect(partitioned.pinned.first?.name == "Technical Team")
@@ -66,7 +66,9 @@ struct InspectorLayoutStoreTests {
 
         // Reset restores defaults and removes persisted file
         store2.resetToDefaults()
-        let store3 = InspectorLayoutStore(persistenceStore: persistence)
+        engine2.flushPersistenceSync()
+
+        let store3 = InspectorLayoutStore(engine: JiraffeEngineProvider.atDirectory(tempDir))
         #expect(!store3.hasCustomizedLayout)
         #expect(store3.partition(fields).pinned.first?.name == "Priority")
     }

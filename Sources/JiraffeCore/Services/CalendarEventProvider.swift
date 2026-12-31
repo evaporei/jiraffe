@@ -1,56 +1,6 @@
 @preconcurrency import EventKit
 import Foundation
 
-/// Lightweight, Sendable snapshot of a timed macOS Calendar event used to generate Tempo suggestions.
-public struct TempoCalendarSourceEvent: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let title: String
-    public let notes: String?
-    public let location: String?
-    public let startDate: Date
-    public let endDate: Date
-    public let calendarTitle: String
-    public let sourceTitle: String
-    public let organizerEmail: String?
-    public let attendeeEmails: [String]
-    public let isAllDay: Bool
-    public let isDeclined: Bool
-    public let isCanceled: Bool
-    public let isFree: Bool
-
-    public init(
-        id: String,
-        title: String,
-        notes: String? = nil,
-        location: String? = nil,
-        startDate: Date,
-        endDate: Date,
-        calendarTitle: String = "",
-        sourceTitle: String = "",
-        organizerEmail: String? = nil,
-        attendeeEmails: [String] = [],
-        isAllDay: Bool = false,
-        isDeclined: Bool = false,
-        isCanceled: Bool = false,
-        isFree: Bool = false
-    ) {
-        self.id = id
-        self.title = title
-        self.notes = notes
-        self.location = location
-        self.startDate = startDate
-        self.endDate = endDate
-        self.calendarTitle = calendarTitle
-        self.sourceTitle = sourceTitle
-        self.organizerEmail = organizerEmail
-        self.attendeeEmails = attendeeEmails
-        self.isAllDay = isAllDay
-        self.isDeclined = isDeclined
-        self.isCanceled = isCanceled
-        self.isFree = isFree
-    }
-}
-
 public protocol CalendarEventsProviding: Sendable {
     func fetchCompanyEvents(
         from startDate: Date,
@@ -71,76 +21,8 @@ public struct DisabledCalendarEventProvider: CalendarEventsProviding {
     }
 }
 
-/// Pure-Swift company-domain calendar filter so domain matching is 100% unit-testable without EventKit.
-public enum CompanyCalendarFilter {
-    public static func domain(fromEmail email: String) -> String? {
-        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let atIdx = trimmed.lastIndex(of: "@") else { return nil }
-        let domain = String(trimmed[trimmed.index(after: atIdx)...])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !domain.isEmpty, domain.contains(".") else { return nil }
-        return domain
-    }
-
-    public static func calendarMatchesCompany(
-        calendarTitle: String,
-        sourceTitle: String,
-        userEmail: String,
-        companyDomain: String
-    ) -> Bool {
-        let email = userEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let domain = companyDomain.lowercased()
-        let cal = calendarTitle.lowercased()
-        let src = sourceTitle.lowercased()
-        return (!email.isEmpty && (cal.contains(email) || src.contains(email)))
-            || cal.contains(domain)
-            || src.contains(domain)
-    }
-
-    /// Filters a list of raw calendar events down to valid, timed, non-declined `@company` events.
-    /// If any calendar explicitly matches the user's email or `@company` domain (e.g. a Google Workspace
-    /// calendar account in macOS Calendar), only events from those company calendars are kept so personal
-    /// calendars are excluded completely. Otherwise falls back to events with `@company` organizer/attendees.
-    public static func filterCompanyEvents(
-        _ events: [TempoCalendarSourceEvent],
-        userEmail: String
-    ) -> [TempoCalendarSourceEvent] {
-        guard let companyDomain = domain(fromEmail: userEmail) else { return [] }
-        let domainSuffix = "@\(companyDomain)"
-
-        let eligible = events.filter { event in
-            !event.isAllDay
-                && !event.isDeclined
-                && !event.isCanceled
-                && !event.isFree
-                && event.endDate > event.startDate
-                && !event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-
-        let fromCompanyCalendars = eligible.filter {
-            calendarMatchesCompany(
-                calendarTitle: $0.calendarTitle,
-                sourceTitle: $0.sourceTitle,
-                userEmail: userEmail,
-                companyDomain: companyDomain
-            )
-        }
-        if !fromCompanyCalendars.isEmpty {
-            return fromCompanyCalendars
-        }
-
-        // Fallback when user renamed their macOS Calendar account/calendar (e.g. "Work")
-        return eligible.filter { event in
-            if let org = event.organizerEmail?.lowercased(), org.hasSuffix(domainSuffix) {
-                return true
-            }
-            return event.attendeeEmails.contains { $0.lowercased().hasSuffix(domainSuffix) }
-        }
-    }
-}
-
 /// Reads timed events from macOS Calendar (`EventKit`) on a background queue, strictly scoped
-/// to calendars matching the user's Jira `@company` email domain.
+/// to calendars matching the user's Jira `@company` email domain via Rust's `CompanyCalendarFilter`.
 public final class SystemCalendarEventProvider: CalendarEventsProviding, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.evaporei.jiraffe.eventkit", qos: .userInitiated)
     private let store = EKEventStore()

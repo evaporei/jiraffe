@@ -29,21 +29,12 @@ public final class TicketDetailStore {
 
     private var refreshedKeysThisSession: Set<String> = []
     private var hasFetchedCurrentUser = false
-    private var cachedConfig: JiraConfig?
-    private let credentialProvider: CredentialProvider
-    private let persistenceStore: PersistenceStore
-    private let clientFactory: @Sendable (JiraConfig) -> JiraClient
+    private let engine: JiraffeEngine
 
-    public init(
-        credentialProvider: CredentialProvider = CredentialProvider(),
-        persistenceStore: PersistenceStore = PersistenceStore(),
-        clientFactory: @escaping @Sendable (JiraConfig) -> JiraClient = { JiraClient(config: $0) }
-    ) {
-        self.credentialProvider = credentialProvider
-        self.persistenceStore = persistenceStore
-        self.clientFactory = clientFactory
+    public init(engine: JiraffeEngine = JiraffeEngineProvider.shared) {
+        self.engine = engine
 
-        let cached = persistenceStore.loadTicketCache()
+        let cached = engine.loadTicketCacheSync()
         for (key, item) in cached {
             entries[key] = TicketDetailEntry(
                 key: item.key,
@@ -69,24 +60,14 @@ public final class TicketDetailStore {
         return created
     }
 
-    /// Non-mutating lookup safe for SwiftUI `body` evaluation (never mutates state or triggers disk I/O).
     public func existingEntry(for key: String) -> TicketDetailEntry? {
         entries[key]
     }
 
     public func invalidateCredentialsCache() {
-        cachedConfig = nil
-    }
-
-    private func resolvedClient() async throws -> JiraClient {
-        let config: JiraConfig
-        if let cachedConfig {
-            config = cachedConfig
-        } else {
-            config = try await credentialProvider.resolveAsync()
-            cachedConfig = config
+        Task {
+            await engine.invalidateConfigCache()
         }
-        return clientFactory(config)
     }
 
     public func seedPreview(_ ticket: Ticket) {
@@ -119,8 +100,7 @@ public final class TicketDetailStore {
         guard !hasFetchedCurrentUser else { return }
         hasFetchedCurrentUser = true
         do {
-            let client = try await resolvedClient()
-            let me = try await client.fetchCurrentUser()
+            let me = try await engine.fetchCurrentUser()
             currentUserAccountId = me.accountId
         } catch {
             hasFetchedCurrentUser = false
@@ -143,23 +123,21 @@ public final class TicketDetailStore {
         defer { item.isLoading = false }
 
         do {
-            let client = try await resolvedClient()
-            item.detail = try await client.fetchTicketDetail(
+            item.detail = try await engine.fetchTicketDetail(
                 key: key,
                 estimationFieldId: estimationFieldId
             )
             refreshedKeysThisSession.insert(key)
             persistEntry(item)
         } catch {
-            item.errorMessage = error.localizedDescription
+            item.errorMessage = Self.errorText(error)
         }
     }
 
     public func evict(key: String) {
         entries.removeValue(forKey: key)
         refreshedKeysThisSession.remove(key)
-        persistenceStore.deleteTicketEntry(key: key)
-        persistenceStore.removeLegacyTicketCacheIfPresent()
+        engine.deleteTicketEntrySync(key: key)
     }
 
     public func dismissError(for key: String) {
@@ -169,10 +147,7 @@ public final class TicketDetailStore {
     // MARK: - Inspector & Content Mutations
 
     @discardableResult
-    public func updateSummary(
-        key: String,
-        summary: String
-    ) async -> Bool {
+    public func updateSummary(key: String, summary: String) async -> Bool {
         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         return await performOptimisticDetailUpdate(
@@ -180,23 +155,20 @@ public final class TicketDetailStore {
             fieldID: "summary",
             transformPreview: { $0.updating(summary: trimmed) },
             transformDetail: { $0.updating(summary: trimmed, updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssueSummary(key: key, summary: trimmed)
+            remoteUpdate: {
+                try await self.engine.updateIssueSummary(key: key, summary: trimmed)
             }
         )
     }
 
     @discardableResult
-    public func updateDescription(
-        key: String,
-        text: String
-    ) async -> Bool {
+    public func updateDescription(key: String, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedBlocks: [RichBlock]
         if trimmed.isEmpty {
             parsedBlocks = []
         } else {
-            let blocks = ADFParser.parseBlocks(from: ADFBuilder.documentObject(from: trimmed))
+            let blocks = ADFParser.parseMarkdown(trimmed)
             parsedBlocks = blocks.isEmpty ? [.paragraph(id: "desc-0", markdown: trimmed)] : blocks
         }
 
@@ -205,24 +177,20 @@ public final class TicketDetailStore {
             fieldID: "description",
             transformPreview: { $0 },
             transformDetail: { $0.updating(descriptionBlocks: parsedBlocks, updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssueDescription(key: key, text: trimmed)
+            remoteUpdate: {
+                try await self.engine.updateIssueDescription(key: key, text: trimmed)
             }
         )
     }
 
     @discardableResult
-    public func updateRichTextField(
-        key: String,
-        fieldID: String,
-        text: String
-    ) async -> Bool {
+    public func updateRichTextField(key: String, fieldID: String, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedBlocks: [RichBlock]
         if trimmed.isEmpty {
             parsedBlocks = []
         } else {
-            let blocks = ADFParser.parseBlocks(from: ADFBuilder.documentObject(from: trimmed))
+            let blocks = ADFParser.parseMarkdown(trimmed)
             parsedBlocks = blocks.isEmpty ? [.paragraph(id: "\(fieldID)-0", markdown: trimmed)] : blocks
         }
 
@@ -236,19 +204,19 @@ public final class TicketDetailStore {
                     return DynamicIssueField(
                         id: field.id,
                         name: field.name,
-                        value: parsedBlocks.isEmpty ? nil : .richText(parsedBlocks),
+                        value: parsedBlocks.isEmpty ? nil : .richText(blocks: parsedBlocks),
                         isRichTextField: field.isRichTextField,
                         isSprintField: field.isSprintField,
                         editKind: field.editKind,
                         allowedOptions: field.allowedOptions,
-                        selectedOptionIDs: field.selectedOptionIDs,
-                        selectedChildOptionID: field.selectedChildOptionID
+                        selectedOptionIds: field.selectedOptionIds,
+                        selectedChildOptionId: field.selectedChildOptionId
                     )
                 }
                 return detail.updating(dynamicFields: updatedFields, updated: Date())
             },
-            remoteUpdate: { client in
-                try await client.updateIssueRichTextField(key: key, fieldId: fieldID, text: trimmed)
+            remoteUpdate: {
+                try await self.engine.updateIssueRichTextField(key: key, fieldId: fieldID, text: trimmed)
             }
         )
     }
@@ -265,8 +233,8 @@ public final class TicketDetailStore {
             fieldID: "status",
             transformPreview: { $0.updating(status: transition.toStatus) },
             transformDetail: { $0.updating(status: transition.toStatus, updated: Date()) },
-            remoteUpdate: { client in
-                try await client.transitionIssue(
+            remoteUpdate: {
+                try await self.engine.transitionIssue(
                     key: key,
                     transitionId: transition.id,
                     fields: fields,
@@ -276,8 +244,6 @@ public final class TicketDetailStore {
         )
     }
 
-    /// Applies the new status immediately after a prompted transition succeeds and refreshes
-    /// the cached ticket detail (if open/cached) so newly set fields & comments appear right away.
     public func syncAfterTransitionPrompt(
         key: String,
         status: TicketStatus,
@@ -290,17 +256,14 @@ public final class TicketDetailStore {
     }
 
     @discardableResult
-    public func updatePriority(
-        key: String,
-        priority: JiraPriorityOption
-    ) async -> Bool {
+    public func updatePriority(key: String, priority: JiraPriorityOption) async -> Bool {
         await performOptimisticDetailUpdate(
             key: key,
             fieldID: InspectorBuiltinFieldID.priority,
             transformPreview: { $0.updating(priorityName: .some(priority.name)) },
             transformDetail: { $0.updating(priorityName: .some(priority.name), updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssuePriority(key: key, priority: priority)
+            remoteUpdate: {
+                try await self.engine.updateIssuePriority(key: key, priority: priority)
             }
         )
     }
@@ -316,8 +279,8 @@ public final class TicketDetailStore {
             fieldID: InspectorBuiltinFieldID.storyPoints,
             transformPreview: { $0.updating(storyPoints: .some(points)) },
             transformDetail: { $0.updating(storyPoints: .some(points), updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssueStoryPoints(
+            remoteUpdate: {
+                try await self.engine.updateIssueStoryPoints(
                     key: key,
                     points: points,
                     estimationFieldId: estimationFieldId
@@ -327,42 +290,33 @@ public final class TicketDetailStore {
     }
 
     @discardableResult
-    public func updateAssignee(
-        key: String,
-        assignee: Assignee?
-    ) async -> Bool {
+    public func updateAssignee(key: String, assignee: Assignee?) async -> Bool {
         await performOptimisticDetailUpdate(
             key: key,
             fieldID: InspectorBuiltinFieldID.assignee,
             transformPreview: { $0.updating(assignee: .some(assignee)) },
             transformDetail: { $0.updating(assignee: .some(assignee), updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssueAssignee(key: key, accountId: assignee?.accountId)
+            remoteUpdate: {
+                try await self.engine.updateIssueAssignee(key: key, accountId: assignee?.accountId)
             }
         )
     }
 
     @discardableResult
-    public func updateReporter(
-        key: String,
-        reporter: Assignee?
-    ) async -> Bool {
+    public func updateReporter(key: String, reporter: Assignee?) async -> Bool {
         await performOptimisticDetailUpdate(
             key: key,
             fieldID: InspectorBuiltinFieldID.reporter,
             transformPreview: { $0 },
             transformDetail: { $0.updating(reporter: .some(reporter), updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssueReporter(key: key, accountId: reporter?.accountId)
+            remoteUpdate: {
+                try await self.engine.updateIssueReporter(key: key, accountId: reporter?.accountId)
             }
         )
     }
 
     @discardableResult
-    public func updateLabels(
-        key: String,
-        labels: [String]
-    ) async -> Bool {
+    public func updateLabels(key: String, labels: [String]) async -> Bool {
         let cleaned = Array(
             NSOrderedSet(
                 array: labels
@@ -376,8 +330,8 @@ public final class TicketDetailStore {
             fieldID: InspectorBuiltinFieldID.labels,
             transformPreview: { $0 },
             transformDetail: { $0.updating(labels: cleaned, updated: Date()) },
-            remoteUpdate: { client in
-                try await client.updateIssueLabels(key: key, labels: cleaned)
+            remoteUpdate: {
+                try await self.engine.updateIssueLabels(key: key, labels: cleaned)
             }
         )
     }
@@ -411,8 +365,7 @@ public final class TicketDetailStore {
         }
 
         do {
-            let client = try await resolvedClient()
-            let createdComment = try await client.addComment(
+            let createdComment = try await engine.addComment(
                 issueKey: key,
                 text: trimmed,
                 parentId: isReply ? normalizedParentId : nil,
@@ -429,7 +382,7 @@ public final class TicketDetailStore {
             }
             return true
         } catch {
-            item.errorMessage = "Couldn't post \(isReply ? "reply" : "comment") on \(key): \(error.localizedDescription)"
+            item.errorMessage = "Couldn't post \(isReply ? "reply" : "comment") on \(key): \(Self.errorText(error))"
             return false
         }
     }
@@ -450,8 +403,7 @@ public final class TicketDetailStore {
         defer { item.updatingCommentIDs.remove(commentId) }
 
         do {
-            let client = try await resolvedClient()
-            let updatedComment = try await client.updateComment(
+            let updatedComment = try await engine.updateComment(
                 issueKey: key,
                 commentId: commentId,
                 text: trimmed,
@@ -473,7 +425,7 @@ public final class TicketDetailStore {
             }
             return true
         } catch {
-            item.errorMessage = "Couldn't update comment on \(key): \(error.localizedDescription)"
+            item.errorMessage = "Couldn't update comment on \(key): \(Self.errorText(error))"
             return false
         }
     }
@@ -494,8 +446,8 @@ public final class TicketDetailStore {
                 }
                 return detail.updating(dynamicFields: updatedFields, updated: Date())
             },
-            remoteUpdate: { client in
-                try await client.updateIssueDynamicField(
+            remoteUpdate: {
+                try await self.engine.updateIssueDynamicField(
                     key: key,
                     fieldId: fieldID,
                     payload: payload
@@ -509,7 +461,7 @@ public final class TicketDetailStore {
         fieldID: String,
         transformPreview: (Ticket) -> Ticket,
         transformDetail: (TicketDetail) -> TicketDetail,
-        remoteUpdate: (JiraClient) async throws -> Void
+        remoteUpdate: () async throws -> Void
     ) async -> Bool {
         let item = entry(for: key)
         let previousPreview = item.preview
@@ -527,19 +479,17 @@ public final class TicketDetailStore {
         }
 
         do {
-            let client = try await resolvedClient()
-            try await remoteUpdate(client)
+            try await remoteUpdate()
             persistEntry(item)
             return true
         } catch {
             item.preview = previousPreview
             item.detail = previousDetail
-            item.errorMessage = "Couldn't update \(key): \(error.localizedDescription)"
+            item.errorMessage = "Couldn't update \(key): \(Self.errorText(error))"
             return false
         }
     }
 
-    /// Keeps any open/cached ticket tab immediately in sync when edited inline on the board.
     public func applyInlineBoardEdit(
         key: String,
         summary: String? = nil,
@@ -571,12 +521,11 @@ public final class TicketDetailStore {
         persistEntry(item)
     }
 
-    /// Keeps any open/cached ticket tab's Sprint inspector field in sync after a board drag-and-drop move.
     public func applyExternalSprintMove(key: String, sprint: Sprint?) {
         guard let item = entries[key], let detail = item.detail else { return }
         let updatedFields = detail.dynamicFields.map { field in
             guard field.isSprintField else { return field }
-            return field.applying(.sprint(sprint))
+            return field.applying(.sprint(sprint: sprint))
         }
         guard updatedFields != detail.dynamicFields else { return }
         item.detail = detail.updating(dynamicFields: updatedFields, updated: Date())
@@ -584,12 +533,16 @@ public final class TicketDetailStore {
     }
 
     private func persistEntry(_ item: TicketDetailEntry) {
-        persistenceStore.saveTicketEntry(
-            PersistedTicketCacheEntry(
+        engine.saveTicketEntrySync(
+            entry: PersistedTicketCacheEntry(
                 key: item.key,
                 preview: item.preview,
                 detail: item.detail
             )
         )
+    }
+
+    private static func errorText(_ error: Error) -> String {
+        (error as? JiraffeError)?.localizedErrorMessage ?? error.localizedDescription
     }
 }

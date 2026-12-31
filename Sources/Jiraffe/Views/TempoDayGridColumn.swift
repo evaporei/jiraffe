@@ -7,7 +7,7 @@ private struct TempoDragRange: Equatable {
 }
 
 private struct TempoActiveResize: Equatable {
-    let worklogID: Int
+    let worklogID: Int64
     let start: Int
     let end: Int
 }
@@ -20,7 +20,7 @@ struct TempoDayGridColumn: View {
     let columnWidth: CGFloat
     let isToday: Bool
     let isMoveDropTarget: Bool
-    let movingWorklogID: Int?
+    let movingWorklogID: Int64?
     let canLogTime: Bool
     let hourHeight: CGFloat
     let totalHeight: CGFloat
@@ -154,11 +154,12 @@ struct TempoDayGridColumn: View {
                             onResizeChanged: { edge, pointerY in
                                 let clampedStart: Int
                                 let clampedEnd: Int
+                                let worklogStart = Int(worklog.startTimeSeconds)
                                 switch edge {
                                 case .bottom:
-                                    clampedStart = worklog.startTimeSeconds
+                                    clampedStart = worklogStart
                                     clampedEnd = max(
-                                        worklog.startTimeSeconds + 900,
+                                        worklogStart + 900,
                                         min(86_400, ceilQuarterHourSeconds(for: pointerY))
                                     )
                                 case .top:
@@ -176,7 +177,7 @@ struct TempoDayGridColumn: View {
                                 guard let final = activeResize, final.worklogID == worklog.id else { return }
                                 activeResize = nil
                                 let newDuration = max(900, final.end - final.start)
-                                if final.start != worklog.startTimeSeconds || newDuration != worklog.timeSpentSeconds {
+                                if final.start != Int(worklog.startTimeSeconds) || newDuration != Int(worklog.timeSpentSeconds) {
                                     onResizeWorklog(worklog, final.start, newDuration)
                                 }
                             }

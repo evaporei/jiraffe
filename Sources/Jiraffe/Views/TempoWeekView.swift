@@ -8,7 +8,7 @@ enum TempoStyle {
 }
 
 private struct ActiveWorklogMoveDrag: Equatable {
-    let worklogID: Int
+    let worklogID: Int64
     let worklog: TempoWorklog
     let sourceDayIndex: Int
     let grabOffsetY: CGFloat
@@ -371,7 +371,7 @@ struct TempoWeekView: View {
                 let progress: Double = day.requiredSeconds > 0
                     ? min(1.0, Double(day.loggedSeconds) / Double(day.requiredSeconds))
                     : (day.loggedSeconds > 0 ? 1.0 : 0.0)
-                let barColor: Color = (day.requiredSeconds > 0 && day.loggedSeconds >= day.requiredSeconds)
+                let barColor: Color = (day.requiredSeconds > 0 && day.loggedSeconds >= Int(day.requiredSeconds))
                     ? .green
                     : (day.loggedSeconds > 0 ? Color.accentColor : Color.clear)
 
@@ -398,7 +398,7 @@ struct TempoWeekView: View {
 
                         Spacer(minLength: metrics.pt(3))
 
-                        Text("\(TempoDurationFormatter.format(seconds: day.loggedSeconds)) of \(TempoDurationFormatter.format(seconds: day.requiredSeconds))")
+                        Text("\(TempoDurationFormatter.format(seconds: day.loggedSeconds)) of \(TempoDurationFormatter.format(seconds: Int(day.requiredSeconds)))")
                             .font(metrics.font(10.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(day.loggedSeconds > 0 ? .primary : .secondary)
                             .lineLimit(1)
@@ -551,8 +551,8 @@ struct TempoWeekView: View {
                                             selectedEntryID = nil
                                             logTimeDraft = TempoLogTimeDraft(
                                                 date: day.date,
-                                                startTimeSeconds: suggestion.startTimeSeconds,
-                                                durationSeconds: suggestion.durationSeconds,
+                                                startTimeSeconds: Int(suggestion.startTimeSeconds),
+                                                durationSeconds: Int(suggestion.durationSeconds),
                                                 preselectedIssue: suggestion.hasLinkedIssue ? suggestion.issue : nil,
                                                 initialDescription: suggestion.isCalendarEvent
                                                     ? suggestion.displayTitle
@@ -568,13 +568,14 @@ struct TempoWeekView: View {
                                             selectedEntryID = nil
                                             logTimeDraft = TempoLogTimeDraft(
                                                 date: day.date,
-                                                startTimeSeconds: worklog.startTimeSeconds,
-                                                durationSeconds: worklog.timeSpentSeconds,
+                                                startTimeSeconds: Int(worklog.startTimeSeconds),
+                                                durationSeconds: Int(worklog.timeSpentSeconds),
                                                 preselectedIssue: worklog.issue ?? TempoIssueSummary(
                                                     id: worklog.issueId,
                                                     key: worklog.displayKey,
                                                     summary: worklog.displayTitle,
-                                                    issueTypeName: worklog.issueTypeName
+                                                    issueTypeName: worklog.issueTypeName,
+                                                    statusName: nil
                                                 ),
                                                 initialDescription: worklog.description ?? "",
                                                 editingWorklog: worklog
@@ -612,7 +613,7 @@ struct TempoWeekView: View {
                                                 pointerX: Double(currentLocation.x),
                                                 pointerY: Double(currentLocation.y),
                                                 grabOffsetY: Double(grabOffsetY),
-                                                durationSeconds: worklog.timeSpentSeconds,
+                                                durationSeconds: Int(worklog.timeSpentSeconds),
                                                 hourHeight: Double(hourHeight),
                                                 gridWidth: Double(gridWidth),
                                                 dayCount: days.count
@@ -635,14 +636,14 @@ struct TempoWeekView: View {
                                             guard days.indices.contains(drag.targetDayIndex) else { return }
                                             let destinationDay = days[drag.targetDayIndex]
                                             let didMoveDay = destinationDay.dateKey != drag.worklog.startDate
-                                            let didMoveTime = drag.targetStartSeconds != drag.worklog.startTimeSeconds
+                                            let didMoveTime = drag.targetStartSeconds != Int(drag.worklog.startTimeSeconds)
                                             if didMoveDay || didMoveTime {
                                                 runWorklogMutation {
                                                     _ = try await viewModel.updateWorklog(
                                                         drag.worklog,
                                                         date: destinationDay.date,
                                                         startTimeSeconds: drag.targetStartSeconds,
-                                                        timeSpentSeconds: drag.worklog.timeSpentSeconds,
+                                                        timeSpentSeconds: Int(drag.worklog.timeSpentSeconds),
                                                         description: drag.worklog.description
                                                     )
                                                 }
@@ -690,9 +691,9 @@ struct TempoWeekView: View {
     private func scrollToStartHour(using scrollProxy: ScrollViewProxy) {
         let loggedHours = viewModel.displayDays
             .flatMap(\.worklogs)
-            .map { $0.startTimeSeconds / 3600 }
+            .map { Int($0.startTimeSeconds) / 3600 }
         let suggestionHours = viewModel.showSuggestions
-            ? viewModel.displayDays.flatMap(\.suggestions).map { $0.startTimeSeconds / 3600 }
+            ? viewModel.displayDays.flatMap(\.suggestions).map { Int($0.startTimeSeconds) / 3600 }
             : []
         let earliestHour = (loggedHours + suggestionHours).min()
         let targetHour: Int
@@ -729,7 +730,7 @@ struct TempoWeekView: View {
                 try await operation()
                 actionErrorMessage = nil
             } catch {
-                actionErrorMessage = error.localizedDescription
+                actionErrorMessage = (error as? JiraffeError)?.localizedErrorMessage ?? error.localizedDescription
             }
         }
     }
@@ -744,7 +745,7 @@ struct TempoWeekView: View {
         let cardHeight = max(metrics.pt(22), rawHeight - 2)
         let cardWidth = max(20, dayColumnWidth - 6)
         let x = CGFloat(drag.targetDayIndex) * dayColumnWidth + 3
-        let endSeconds = min(86_400, drag.targetStartSeconds + drag.worklog.timeSpentSeconds)
+        let endSeconds = min(86_400, drag.targetStartSeconds + Int(drag.worklog.timeSpentSeconds))
         let timeLabel = "\(TempoDurationFormatter.formatClock(secondsFromMidnight: drag.targetStartSeconds)) – \(TempoDurationFormatter.formatClock(secondsFromMidnight: endSeconds))"
         let headerBadge = drag.targetDayIndex != drag.sourceDayIndex
             ? "\(weekdayShort(destinationDay.date)) \(dayNumber(destinationDay.date)) · \(timeLabel)"

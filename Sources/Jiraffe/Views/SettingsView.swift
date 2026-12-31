@@ -123,7 +123,9 @@ struct SettingsView: View {
     }
 
     private func loadCurrentValuesAsync() async {
-        let snapshot = await CredentialProvider().loadSettingsSnapshotAsync()
+        let engine = JiraffeEngineProvider.shared
+        await JiraffeEngineProvider.migrateLegacyUserDefaultsIfNeeded(using: engine)
+        let snapshot = await engine.loadSettingsSnapshot()
         dotEnvPathDisplay = snapshot.dotEnvPathDisplay
         baseURLString = snapshot.settings.baseURLString
         email = snapshot.settings.email
@@ -161,15 +163,15 @@ struct SettingsView: View {
         Task {
             defer { isSaving = false }
             do {
-                try await CredentialProvider().saveSettingsAsync(
-                    settings,
+                try await JiraffeEngineProvider.shared.saveSettings(
+                    settings: settings,
                     apiTokenOverride: tokenOverride,
                     tempoTokenOverride: tempoTokenOverride
                 )
                 onSaved()
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = (error as? JiraffeError)?.localizedErrorMessage ?? error.localizedDescription
             }
         }
     }
@@ -179,12 +181,12 @@ struct SettingsView: View {
         Task {
             defer { isSaving = false }
             do {
-                try await CredentialProvider().clearOverridesAsync()
+                try await JiraffeEngineProvider.shared.clearSettingsOverrides()
                 await loadCurrentValuesAsync()
                 onSaved()
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = (error as? JiraffeError)?.localizedErrorMessage ?? error.localizedDescription
             }
         }
     }

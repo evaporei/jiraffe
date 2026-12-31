@@ -14,36 +14,6 @@ public enum InspectorBuiltinFieldID {
     public static let sprintPlaceholder = "__jira_sprint__"
 }
 
-public struct InspectorFieldDescriptor: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let hasValue: Bool
-    public let isSprintField: Bool
-
-    public init(id: String, name: String, hasValue: Bool, isSprintField: Bool = false) {
-        self.id = id
-        self.name = name
-        self.hasValue = hasValue
-        self.isSprintField = isSprintField
-    }
-}
-
-public struct PartitionedInspectorFields: Sendable, Equatable {
-    public let pinned: [InspectorFieldDescriptor]
-    public let otherPopulated: [InspectorFieldDescriptor]
-    public let moreEmpty: [InspectorFieldDescriptor]
-
-    public init(
-        pinned: [InspectorFieldDescriptor],
-        otherPopulated: [InspectorFieldDescriptor],
-        moreEmpty: [InspectorFieldDescriptor]
-    ) {
-        self.pinned = pinned
-        self.otherPopulated = otherPopulated
-        self.moreEmpty = moreEmpty
-    }
-}
-
 @MainActor
 @Observable
 public final class InspectorLayoutStore {
@@ -62,12 +32,12 @@ public final class InspectorLayoutStore {
     public private(set) var pinnedFieldIDs: [String]
     public private(set) var hasCustomizedLayout: Bool
 
-    private let persistenceStore: PersistenceStore
+    private let engine: JiraffeEngine
 
-    public init(persistenceStore: PersistenceStore = PersistenceStore()) {
-        self.persistenceStore = persistenceStore
-        if let saved = persistenceStore.loadInspectorLayout() {
-            self.pinnedFieldIDs = saved.pinnedFieldIDs
+    public init(engine: JiraffeEngine = JiraffeEngineProvider.shared) {
+        self.engine = engine
+        if let saved = engine.loadInspectorLayoutSync() {
+            self.pinnedFieldIDs = saved.pinnedFieldIds
             self.hasCustomizedLayout = true
         } else {
             self.pinnedFieldIDs = Self.defaultPinnedFieldIDs
@@ -145,8 +115,7 @@ public final class InspectorLayoutStore {
             return
         }
         let item = pinnedFieldIDs.remove(at: fromIndex)
-        let destination = fromIndex < toIndex ? toIndex : toIndex
-        pinnedFieldIDs.insert(item, at: min(destination, pinnedFieldIDs.count))
+        pinnedFieldIDs.insert(item, at: min(toIndex, pinnedFieldIDs.count))
         hasCustomizedLayout = true
         persist()
     }
@@ -179,7 +148,7 @@ public final class InspectorLayoutStore {
     public func resetToDefaults() {
         pinnedFieldIDs = Self.defaultPinnedFieldIDs
         hasCustomizedLayout = false
-        persistenceStore.clearInspectorLayout()
+        engine.clearInspectorLayoutSync()
     }
 
     private func materializeSprintPlaceholderIfNeeded(using fields: [InspectorFieldDescriptor]) {
@@ -196,8 +165,8 @@ public final class InspectorLayoutStore {
     }
 
     private func persist() {
-        persistenceStore.saveInspectorLayout(
-            PersistedInspectorLayout(pinnedFieldIDs: pinnedFieldIDs)
+        engine.saveInspectorLayoutSync(
+            layout: PersistedInspectorLayout(pinnedFieldIds: pinnedFieldIDs)
         )
     }
 }

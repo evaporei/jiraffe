@@ -404,7 +404,7 @@ struct TransitionScreenSheet: View {
         return []
     }
 
-    private func selectedCascading(for id: String) -> (DynamicFieldOption?, DynamicFieldOption?) {
+    private func selectedCascading(for id: String) -> (DynamicFieldOption?, DynamicFieldChildOption?) {
         if case .cascadingOption(let parent, let child) = fieldValues[id] { return (parent, child) }
         return (nil, nil)
     }
@@ -546,8 +546,8 @@ private struct TransitionMultiOptionControl: View {
 private struct TransitionCascadingOptionControl: View {
     let field: JiraTransitionField
     let selectedParent: DynamicFieldOption?
-    let selectedChild: DynamicFieldOption?
-    let onChange: (DynamicFieldOption?, DynamicFieldOption?) -> Void
+    let selectedChild: DynamicFieldChildOption?
+    let onChange: (DynamicFieldOption?, DynamicFieldChildOption?) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
