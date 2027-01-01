@@ -1,0 +1,15 @@
+[package]
+name = "jiraffe-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jiraffe-core = { path = "../jiraffe-core" }
+gpui-kit = "1.2"
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+open = "5"

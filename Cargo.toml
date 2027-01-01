@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/jiraffe-core",
     "crates/jiraffe-ffi",
+    "crates/jiraffe-gpui",
 ]
 
 [workspace.package]
